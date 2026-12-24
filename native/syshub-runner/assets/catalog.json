@@ -1,0 +1,1698 @@
+{
+  "schemaVersion": 1,
+  "categories": [
+    {
+      "key": "process",
+      "displayName": "Process Utilities",
+      "shortName": "Process",
+      "description": "Inspect running processes, threads, DLLs, handles, memory maps, and remote execution.",
+      "glyph": "\uE9D9"
+    },
+    {
+      "key": "filedisk",
+      "displayName": "File & Disk Utilities",
+      "shortName": "File & Disk",
+      "description": "Analyze NTFS volumes, streams, junctions, disk activity, fragmentation, and secure deletion.",
+      "glyph": "\uEDA2"
+    },
+    {
+      "key": "networking",
+      "displayName": "Networking Utilities",
+      "shortName": "Networking",
+      "description": "Monitor TCP/UDP endpoints, latency, Active Directory, SMB shares, and remote desktops.",
+      "glyph": "\uE774"
+    },
+    {
+      "key": "security",
+      "displayName": "Security Utilities",
+      "shortName": "Security",
+      "description": "Audit ACL permissions, startup persistence, digital signatures, logon sessions, and Sysmon.",
+      "glyph": "\uE72E"
+    },
+    {
+      "key": "sysinfo",
+      "displayName": "System Information",
+      "shortName": "System Info",
+      "description": "Explore hardware topology, physical memory, kernel object namespaces, timers, and registry.",
+      "glyph": "\uE946"
+    },
+    {
+      "key": "misc",
+      "displayName": "Miscellaneous",
+      "shortName": "Miscellaneous",
+      "description": "Presentation zoom, debug monitors, virtual desktops, kernel crash diagnostics, and stress testing.",
+      "glyph": "\uE74C"
+    }
+  ],
+  "entries": [
+    {
+      "id": "accesschk",
+      "displayName": "AccessChk",
+      "isGui": false,
+      "skipEula": false,
+      "category": "security",
+      "shortDescription": "Audit effective permissions on files, registry keys, services, and processes.",
+      "longDescription": "AccessChk lets administrators quickly determine what kind of access specific users or groups have to files, directories, Registry keys, global objects, and Windows services.",
+      "howToUse": "Run with -u -w to find writable resources or -c * to inspect service permissions.",
+      "docsSlug": "accesschk",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uEA18",
+      "presets": [
+        {
+          "label": "Service Permissions (-c)",
+          "arguments": "-nobanner -c wuauserv",
+          "description": "Inspect permissions on Windows Update service"
+        },
+        {
+          "label": "User Profile ACLs",
+          "arguments": "-nobanner -d \"%USERPROFILE%\"",
+          "description": "Show access permissions on your user profile folder"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show AccessChk switches"
+        }
+      ]
+    },
+    {
+      "id": "AccessEnum",
+      "displayName": "AccessEnum",
+      "isGui": true,
+      "skipEula": false,
+      "category": "security",
+      "shortDescription": "GUI scanner that highlights file system and Registry permission holes.",
+      "longDescription": "AccessEnum scans a directory tree or Registry hive and summarizes where permissions differ from parent folders so you can spot security loopholes immediately.",
+      "howToUse": "Launch AccessEnum, choose a folder or registry path, and click Scan.",
+      "docsSlug": "accessenum",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE72E",
+      "presets": []
+    },
+    {
+      "id": "ADExplorer",
+      "displayName": "ADExplorer",
+      "isGui": true,
+      "skipEula": false,
+      "category": "networking",
+      "shortDescription": "Active Directory browser, editor, snapshot comparer, and LDAP query tool.",
+      "longDescription": "Active Directory Explorer lets you navigate AD databases, define favorite locations, edit properties, run LDAP searches, and save/compare offline AD snapshots.",
+      "howToUse": "Launch to connect to an Active Directory domain or open a saved .dat AD snapshot.",
+      "docsSlug": "adexplorer",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE774",
+      "presets": []
+    },
+    {
+      "id": "ADInsight",
+      "displayName": "ADInsight",
+      "isGui": true,
+      "skipEula": false,
+      "category": "networking",
+      "shortDescription": "Real-time LDAP monitoring tool for troubleshooting Active Directory client apps.",
+      "longDescription": "ADInsight intercepts and traces LDAP API calls made by Windows applications, showing query filters, server latency, and return codes in real time.",
+      "howToUse": "Launch elevated to monitor LDAP traffic across processes.",
+      "docsSlug": "adinsight",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE774",
+      "presets": []
+    },
+    {
+      "id": "adrestore",
+      "displayName": "adrestore",
+      "isGui": false,
+      "skipEula": false,
+      "category": "networking",
+      "shortDescription": "Enumerate and restore tombstone-deleted Active Directory objects.",
+      "longDescription": "ADRestore queries Active Directory for deleted (tombstoned) objects and optionally restores them back to the directory.",
+      "howToUse": "Run with no arguments to list deleted AD objects (requires domain environment).",
+      "docsSlug": "adrestore",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE756",
+      "presets": [
+        {
+          "label": "Show Help",
+          "arguments": "-?",
+          "description": "Display ADRestore usage"
+        }
+      ]
+    },
+    {
+      "id": "Autologon",
+      "displayName": "Autologon",
+      "isGui": true,
+      "skipEula": false,
+      "category": "security",
+      "shortDescription": "Configure Windows automatic logon securely using LSA encrypted secrets.",
+      "longDescription": "Autologon enables you to easily configure Windows' built-in autologon mechanism while storing the password encrypted in the LSA secret store instead of plaintext registry keys.",
+      "howToUse": "Launch elevated to enable or disable encrypted automatic Windows logon.",
+      "docsSlug": "autologon",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE8D7",
+      "presets": []
+    },
+    {
+      "id": "Autoruns",
+      "displayName": "Autoruns",
+      "isGui": true,
+      "skipEula": false,
+      "category": "security",
+      "shortDescription": "Comprehensive viewer of every startup program, service, driver, task, and shell hook.",
+      "longDescription": "Autoruns displays the most complete knowledge of auto-starting locations in Windows, including Run keys, Scheduled Tasks, Explorer shell extensions, Services, Drivers, WMI, and KnownDLLs, with signature verification and VirusTotal integration.",
+      "howToUse": "Launch elevated to disable/delete machine-wide startup entries or inspect other user profiles.",
+      "docsSlug": "autoruns",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE72E",
+      "presets": []
+    },
+    {
+      "id": "autorunsc",
+      "displayName": "Autorunsc",
+      "isGui": false,
+      "skipEula": false,
+      "category": "security",
+      "shortDescription": "Command-line version of Autoruns with signature verification and CSV/XML export.",
+      "longDescription": "Autorunsc enumerates auto-start persistence entries from the command line, supporting Microsoft-entry hiding (-m), signature verification (-s), hashes (-h), and CSV output (-c).",
+      "howToUse": "Run inline with -a l -m for non-Microsoft logon entries.",
+      "docsSlug": "autoruns",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE7E8",
+      "presets": [
+        {
+          "label": "Non-MS Logon Entries",
+          "arguments": "-a l -m -nobanner",
+          "description": "Show third-party logon startup entries"
+        },
+        {
+          "label": "Scheduled Tasks (-a t)",
+          "arguments": "-a t -m -nobanner",
+          "description": "Show third-party scheduled tasks"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show Autorunsc flags"
+        }
+      ]
+    },
+    {
+      "id": "Bginfo",
+      "displayName": "BGInfo",
+      "isGui": true,
+      "skipEula": false,
+      "category": "misc",
+      "shortDescription": "Render live system information (IP, hostname, OS, specs) onto the desktop wallpaper.",
+      "longDescription": "BGInfo automatically generates a desktop background displaying customizable system details, ideal for lab machines, VMs, and servers.",
+      "howToUse": "Launch BGInfo to customize fields and preview or apply the desktop overlay.",
+      "docsSlug": "bginfo",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE74C",
+      "presets": []
+    },
+    {
+      "id": "Cacheset",
+      "displayName": "Cacheset",
+      "isGui": true,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Inspect and adjust the Windows system file cache working set size.",
+      "longDescription": "CacheSet lets you view current, minimum, and maximum sizes of the NT file system cache working set and clear or tune cache limits.",
+      "howToUse": "Launch elevated to modify cache limits or clear the system file cache.",
+      "docsSlug": "cacheset",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uEDA2",
+      "presets": []
+    },
+    {
+      "id": "Clockres",
+      "displayName": "ClockRes",
+      "isGui": false,
+      "skipEula": false,
+      "category": "sysinfo",
+      "shortDescription": "Display the Windows system clock and timer interrupt resolution.",
+      "longDescription": "ClockRes reports the maximum, minimum, and current hardware timer interrupt intervals configured on the system (useful when diagnosing power/latency behavior).",
+      "howToUse": "Run inline with no arguments for an instant reading.",
+      "docsSlug": "clockres",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE916",
+      "presets": [
+        {
+          "label": "Check Timer Resolution",
+          "arguments": "-nobanner",
+          "description": "Read current/min/max Windows timer interval"
+        }
+      ]
+    },
+    {
+      "id": "Contig",
+      "displayName": "Contig",
+      "isGui": false,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Defragment individual files/directories or analyze file fragmentation.",
+      "longDescription": "Contig is a single-file defragmenter that makes specified files contiguous on disk to optimize I/O performance, and can analyze fragmentation with -a.",
+      "howToUse": "Use -a <path> to analyze fragmentation without modifying files.",
+      "docsSlug": "contig",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE8B8",
+      "presets": [
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show Contig switches and examples"
+        },
+        {
+          "label": "Analyze User Profile",
+          "arguments": "-a \"%USERPROFILE%\\*\"",
+          "description": "Analyze fragmentation in user profile root"
+        }
+      ]
+    },
+    {
+      "id": "Coreinfo",
+      "displayName": "Coreinfo",
+      "isGui": false,
+      "skipEula": false,
+      "category": "sysinfo",
+      "shortDescription": "Dump CPU instruction set features, logical-to-physical core mapping, NUMA, and caches.",
+      "longDescription": "Coreinfo reveals how logical processors map to physical cores, sockets, NUMA nodes, and L1/L2/L3 caches, plus supported CPU features (AVX, virtualization, etc.).",
+      "howToUse": "Run inline with -c for core topology, -l for caches, or -f for CPU feature flags.",
+      "docsSlug": "coreinfo",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE950",
+      "presets": [
+        {
+          "label": "CPU Features (-f)",
+          "arguments": "-f -nobanner",
+          "description": "List supported CPU ISA and virtualization flags"
+        },
+        {
+          "label": "Core & Cache Map (-c -l)",
+          "arguments": "-c -l -nobanner",
+          "description": "Show logical-to-physical core and cache layout"
+        },
+        {
+          "label": "Full Report",
+          "arguments": "-nobanner",
+          "description": "Dump full Coreinfo report"
+        }
+      ]
+    },
+    {
+      "id": "CoreInfoEx",
+      "displayName": "CoreinfoEx",
+      "isGui": true,
+      "skipEula": false,
+      "category": "sysinfo",
+      "shortDescription": "Graphical viewer for CPU topology, cores, caches, NUMA nodes, and ISA features.",
+      "longDescription": "CoreinfoEx is the modern GUI companion to Coreinfo, visualizing logical/physical core mappings, hybrid efficiency/performance cores, cache hierarchy, and processor flags.",
+      "howToUse": "Launch directly to explore interactive CPU topology and cache charts.",
+      "docsSlug": "coreinfo",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE946",
+      "presets": []
+    },
+    {
+      "id": "CPUSTRES",
+      "displayName": "CPU Stress",
+      "isGui": true,
+      "skipEula": false,
+      "category": "misc",
+      "shortDescription": "Simulate configurable multi-threaded CPU load across affinity masks.",
+      "longDescription": "CPUSTRES lets you activate threads at selectable activity levels (Low, Medium, Busy, Maximum) and thread priorities to test thermal behavior, scheduling, or Process Explorer metrics.",
+      "howToUse": "Launch CPU Stress and toggle threads to generate controlled CPU load.",
+      "docsSlug": "cpustres",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE74C",
+      "presets": []
+    },
+    {
+      "id": "ctrl2cap",
+      "displayName": "ctrl2cap",
+      "isGui": false,
+      "skipEula": false,
+      "category": "misc",
+      "shortDescription": "Kernel-mode keyboard filter driver that remaps Caps Lock into Control.",
+      "longDescription": "Ctrl2cap installs a lightweight kernel filter driver that converts Caps Lock keystrokes into Left Control for Emacs/terminal workflows.",
+      "howToUse": "Run elevated in Terminal with /install or /uninstall.",
+      "docsSlug": "ctrl2cap",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE756",
+      "presets": [
+        {
+          "label": "Show Help",
+          "arguments": "-?",
+          "description": "Show Ctrl2Cap install/uninstall flags"
+        }
+      ]
+    },
+    {
+      "id": "Dbgview",
+      "displayName": "DebugView",
+      "isGui": true,
+      "skipEula": false,
+      "category": "misc",
+      "shortDescription": "Capture Win32 OutputDebugString and kernel-mode DbgPrint trace output live.",
+      "longDescription": "DebugView monitors local or remote debug output from applications and kernel drivers without needing a debugger attached, complete with highlighting and filtering.",
+      "howToUse": "Launch directly for user-mode Win32 debug output, or elevated to capture kernel-mode logs.",
+      "docsSlug": "debugview",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE74C",
+      "presets": []
+    },
+    {
+      "id": "Desktops",
+      "displayName": "Desktops",
+      "isGui": true,
+      "skipEula": false,
+      "category": "misc",
+      "shortDescription": "Create up to four isolated Win32 desktop sessions with instant hotkey switching.",
+      "longDescription": "Desktops uses native Windows desktop objects (unlike virtual desktops) to run completely isolated desktop workspaces switched via hotkeys or the tray preview.",
+      "howToUse": "Launch Desktops to configure hotkeys and switch between up to 4 native desktops.",
+      "docsSlug": "desktops",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE74C",
+      "presets": []
+    },
+    {
+      "id": "disk2vhd",
+      "displayName": "Disk2vhd",
+      "isGui": true,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Create VHD/VHDX virtual hard disk images of live physical disks using VSS.",
+      "longDescription": "Disk2vhd creates Virtual Hard Disk (VHD/VHDX) versions of physical disks for use in Hyper-V or Microsoft Virtual PC, even while Windows is online via Volume Shadow Copy.",
+      "howToUse": "Launch elevated to select volumes and export a live VHDX image.",
+      "docsSlug": "disk2vhd",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uEDA2",
+      "presets": []
+    },
+    {
+      "id": "diskext",
+      "displayName": "diskext",
+      "isGui": false,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Display volume-to-physical-disk mappings and partition extent offsets.",
+      "longDescription": "DiskExt dumps the physical disk numbers, starting offsets, and lengths for every mounted volume on the system.",
+      "howToUse": "Run elevated inline or in Terminal to view volume disk extents.",
+      "docsSlug": "diskext",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uEDA2",
+      "presets": [
+        {
+          "label": "List Volume Extents",
+          "arguments": "",
+          "description": "Display all volume-to-disk mappings"
+        }
+      ]
+    },
+    {
+      "id": "Diskmon",
+      "displayName": "Diskmon",
+      "isGui": true,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Log and visualize real-time hard disk read/write sector activity.",
+      "longDescription": "DiskMon captures and displays all hard disk activity on Windows systems and can minimize to the system tray as a software disk activity LED.",
+      "howToUse": "Requires Administrator privileges to capture disk I/O events.",
+      "docsSlug": "diskmon",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uEDA2",
+      "presets": []
+    },
+    {
+      "id": "DiskView",
+      "displayName": "DiskView",
+      "isGui": true,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Graphical cluster map showing where files are physically located on disk.",
+      "longDescription": "DiskView displays a color-coded graphical map of your disk clusters so you can click any cluster to see which file occupies it or highlight a specific file's layout.",
+      "howToUse": "Launch elevated and click Refresh to map clusters on your selected drive.",
+      "docsSlug": "diskview",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uEDA2",
+      "presets": []
+    },
+    {
+      "id": "du",
+      "displayName": "DU",
+      "isGui": false,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Report disk space usage by directory with depth and CSV summary options.",
+      "longDescription": "DU (Disk Usage) quickly calculates directory sizes, file counts, and subdirectory breakdowns with support for recursion limits (-l) and CSV output (-c).",
+      "howToUse": "Run inline with -l 1 <path> for a fast top-level directory breakdown.",
+      "docsSlug": "du",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE9D2",
+      "presets": [
+        {
+          "label": "User Profile Depth 1 (slow)",
+          "arguments": "-l 1 -q \"%USERPROFILE%\"",
+          "description": "Top-level folder sizes in your user profile (may be slow on large profiles)"
+        },
+        {
+          "label": "Temp Folder Usage (slow)",
+          "arguments": "-l 1 -q \"%TEMP%\"",
+          "description": "Check disk usage inside %TEMP% (may be slow if temp is large)"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show DU options"
+        }
+      ]
+    },
+    {
+      "id": "efsdump",
+      "displayName": "EFSDump",
+      "isGui": false,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "View Encrypting File System (EFS) authorized users and recovery agents.",
+      "longDescription": "EFSDump inspects NTFS files encrypted with EFS and reports which user certificates and recovery agents are authorized to decrypt them.",
+      "howToUse": "Pass a file path or directory wildcard to inspect EFS metadata.",
+      "docsSlug": "efsdump",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE72E",
+      "presets": [
+        {
+          "label": "Check User Profile",
+          "arguments": "-s \"%USERPROFILE%\\Desktop\"",
+          "description": "Inspect EFS info on Desktop files"
+        }
+      ]
+    },
+    {
+      "id": "FindLinks",
+      "displayName": "FindLinks",
+      "isGui": false,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Report the file index and all NTFS hard links pointing to a file.",
+      "longDescription": "FindLinks inspects an NTFS file and lists its file index plus every hard link path referencing the same underlying file data.",
+      "howToUse": "Pass a full file path such as C:\\Windows\\notepad.exe.",
+      "docsSlug": "findlinks",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE721",
+      "presets": [
+        {
+          "label": "Inspect notepad.exe",
+          "arguments": "C:\\Windows\\System32\\notepad.exe",
+          "description": "List all hard links to notepad.exe"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show FindLinks usage"
+        }
+      ]
+    },
+    {
+      "id": "handle",
+      "displayName": "Handle",
+      "isGui": false,
+      "skipEula": false,
+      "category": "process",
+      "shortDescription": "Display open file, registry, mutex, and section handles for running processes.",
+      "longDescription": "Handle is a command-line utility that shows which processes hold open handles to specific files, directories, registry keys, or kernel objects, ideal for diagnosing 'file in use' locks.",
+      "howToUse": "Run inline with a process name (-p explorer) or substring filter, or run elevated to inspect system handles.",
+      "docsSlug": "handle",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE71B",
+      "presets": [
+        {
+          "label": "Summary Counts",
+          "arguments": "-s",
+          "description": "Print count of each type of open handle"
+        },
+        {
+          "label": "Explorer Handles",
+          "arguments": "-p explorer",
+          "description": "List handles opened by explorer.exe"
+        },
+        {
+          "label": "All Handles (-a)",
+          "arguments": "-a -p explorer",
+          "description": "Dump all handle types for explorer.exe"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show all Handle command-line switches"
+        }
+      ]
+    },
+    {
+      "id": "hex2dec",
+      "displayName": "Hex2dec",
+      "isGui": false,
+      "skipEula": false,
+      "category": "misc",
+      "shortDescription": "Quickly convert hexadecimal values to decimal and decimal values to hex.",
+      "longDescription": "Hex2dec is a fast command-line converter for translating Windows error codes, addresses, and masks between decimal and hexadecimal.",
+      "howToUse": "Pass a hex value prefixed with 0x (e.g., 0x80070005) or any decimal integer.",
+      "docsSlug": "hex2dec",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE8EF",
+      "presets": [
+        {
+          "label": "Convert 0x80070005",
+          "arguments": "-nobanner 0x80070005",
+          "description": "Convert ACCESS_DENIED HRESULT to decimal"
+        },
+        {
+          "label": "Convert 4096",
+          "arguments": "-nobanner 4096",
+          "description": "Convert 4096 to hexadecimal"
+        }
+      ]
+    },
+    {
+      "id": "junction",
+      "displayName": "Junction",
+      "isGui": false,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Create, inspect, and delete NTFS directory junctions (reparse points).",
+      "longDescription": "Junction lets you list existing NTFS symbolic links and directory junctions or create/delete junctions from the command line.",
+      "howToUse": "Run with -s <directory> to recursively find junctions.",
+      "docsSlug": "junction",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE8AB",
+      "presets": [
+        {
+          "label": "Scan User Profile",
+          "arguments": "\"%USERPROFILE%\\*\"",
+          "description": "List junctions in user profile root"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show Junction options"
+        }
+      ]
+    },
+    {
+      "id": "Listdlls",
+      "displayName": "ListDLLs",
+      "isGui": false,
+      "skipEula": false,
+      "category": "process",
+      "shortDescription": "List all DLLs loaded into processes, including unsigned modules and base addresses.",
+      "longDescription": "ListDLLs reports full paths, version numbers, and signature status for DLLs loaded into running processes, and can search for processes loading a specific DLL.",
+      "howToUse": "Pass a process name or -d <dllname> to find which processes have a specific DLL loaded.",
+      "docsSlug": "listdlls",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE74C",
+      "presets": [
+        {
+          "label": "Explorer DLLs",
+          "arguments": "explorer",
+          "description": "List DLLs loaded into explorer.exe"
+        },
+        {
+          "label": "Unsigned DLLs (-u)",
+          "arguments": "-u explorer",
+          "description": "Show only unsigned DLLs in explorer.exe"
+        },
+        {
+          "label": "Verify Signatures (-v)",
+          "arguments": "-v explorer",
+          "description": "Show signature verification details"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show ListDLLs usage"
+        }
+      ]
+    },
+    {
+      "id": "livekd",
+      "displayName": "LiveKD",
+      "isGui": false,
+      "skipEula": false,
+      "category": "misc",
+      "shortDescription": "Run WinDbg/KD kernel debugger against a live Windows system without crashing it.",
+      "longDescription": "LiveKd creates a live kernel memory snapshot so Microsoft kernel debuggers (KD / WinDbg) can inspect kernel structures on a running system.",
+      "howToUse": "Requires Administrator privileges and Debugging Tools for Windows (WinDbg/KD).",
+      "docsSlug": "livekd",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE9F5",
+      "presets": [
+        {
+          "label": "Show Help (Admin)",
+          "arguments": "-?",
+          "description": "Display LiveKd options (requires Administrator privileges)"
+        }
+      ]
+    },
+    {
+      "id": "LoadOrd",
+      "displayName": "LoadOrder",
+      "isGui": true,
+      "skipEula": false,
+      "category": "sysinfo",
+      "shortDescription": "GUI viewer of the exact boot load order for Windows kernel drivers and services.",
+      "longDescription": "LoadOrder shows the order in which Windows loads device drivers and services during startup, grouped by service load order group and tag.",
+      "howToUse": "Launch LoadOrder to inspect driver initialization order.",
+      "docsSlug": "loadorder",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE946",
+      "presets": []
+    },
+    {
+      "id": "LoadOrdC",
+      "displayName": "LoadOrderC",
+      "isGui": false,
+      "skipEula": false,
+      "category": "sysinfo",
+      "shortDescription": "Console utility that prints the Windows driver and service boot load order.",
+      "longDescription": "LoadOrderC is the command-line equivalent of LoadOrder, dumping boot/system driver groups and services for quick scripting or diffing.",
+      "howToUse": "Run inline with no arguments to print the driver load order.",
+      "docsSlug": "loadorder",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE756",
+      "presets": [
+        {
+          "label": "Print Driver Load Order",
+          "arguments": "",
+          "description": "Dump boot and system driver load order"
+        }
+      ]
+    },
+    {
+      "id": "logonsessions",
+      "displayName": "LogonSessions",
+      "isGui": false,
+      "skipEula": false,
+      "category": "security",
+      "shortDescription": "List active Windows logon sessions and optionally the processes inside each.",
+      "longDescription": "LogonSessions enumerates active local, interactive, network, and service logon sessions with authentication package, SID, and logon time (-p includes processes).",
+      "howToUse": "Run elevated to list all active logon sessions on the machine.",
+      "docsSlug": "logonsessions",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE716",
+      "presets": [
+        {
+          "label": "Active Sessions",
+          "arguments": "-nobanner",
+          "description": "List active logon sessions"
+        },
+        {
+          "label": "Sessions + Processes (-p)",
+          "arguments": "-p -nobanner",
+          "description": "List sessions with their running processes"
+        }
+      ]
+    },
+    {
+      "id": "movefile",
+      "displayName": "MoveFile",
+      "isGui": false,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Schedule locked file moves or deletions to execute on the next reboot.",
+      "longDescription": "MoveFile uses the Windows MoveFileEx API to queue rename or delete operations for in-use files during the next system boot.",
+      "howToUse": "Pass <source> <destination> (use \"\" as destination to schedule deletion on reboot). Requires Admin.",
+      "docsSlug": "pendmoves",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE8DE",
+      "presets": [
+        {
+          "label": "Show Help",
+          "arguments": "-?",
+          "description": "Show MoveFile syntax"
+        }
+      ]
+    },
+    {
+      "id": "notmyfault",
+      "displayName": "NotMyFault",
+      "isGui": true,
+      "skipEula": false,
+      "category": "misc",
+      "shortDescription": "GUI driver utility for intentionally testing BSOD crashes, hangs, and memory leaks.",
+      "longDescription": "NotMyFault is a diagnostic training tool that intentionally triggers kernel crashes, hangs, IRP leaks, or high-IRQL faults to test crash dump configuration and debugging workflows.",
+      "howToUse": "WARNING: Triggering a crash will immediately BSOD your system! Use only on test machines/VMs.",
+      "docsSlug": "notmyfault",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE7BA",
+      "presets": []
+    },
+    {
+      "id": "notmyfaultc",
+      "displayName": "NotMyFaultc",
+      "isGui": false,
+      "skipEula": false,
+      "category": "misc",
+      "shortDescription": "Command-line version of NotMyFault for scripted crash/hang/leak testing.",
+      "longDescription": "NotMyFaultc triggers kernel crashes, hangs, or pool leaks from scripts for automated dump-verification labs.",
+      "howToUse": "WARNING: Crash options immediately BSOD Windows. Use -? safely to view switches.",
+      "docsSlug": "notmyfault",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE7BA",
+      "presets": [
+        {
+          "label": "Safe Help Only (-?)",
+          "arguments": "-?",
+          "description": "Show NotMyFaultc options without triggering any fault"
+        }
+      ]
+    },
+    {
+      "id": "ntfsinfo",
+      "displayName": "NTFSInfo",
+      "isGui": false,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Show detailed NTFS volume geometry, MFT size, cluster size, and metadata.",
+      "longDescription": "NTFSInfo displays low-level NTFS volume properties including sector/cluster sizes, Master File Table (MFT) size and location, and MFT zone layout.",
+      "howToUse": "Run elevated with a drive letter such as C:.",
+      "docsSlug": "ntfsinfo",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE8F1",
+      "presets": [
+        {
+          "label": "Inspect C: Drive",
+          "arguments": "C:",
+          "description": "Display NTFS geometry and MFT details for C:"
+        }
+      ]
+    },
+    {
+      "id": "pendmoves",
+      "displayName": "PendMoves",
+      "isGui": false,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "List file rename and delete operations queued for the next Windows boot.",
+      "longDescription": "PendMoves reads the PendingFileRenameOperations registry value to show which locked files Windows or installers have scheduled to replace or delete on reboot.",
+      "howToUse": "Run inline with no arguments to inspect pending boot file operations.",
+      "docsSlug": "pendmoves",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE81C",
+      "presets": [
+        {
+          "label": "Check Pending Moves",
+          "arguments": "",
+          "description": "Show all file operations queued for next reboot"
+        }
+      ]
+    },
+    {
+      "id": "pipelist",
+      "displayName": "PipeList",
+      "isGui": false,
+      "skipEula": false,
+      "category": "sysinfo",
+      "shortDescription": "Enumerate all named pipes on the system along with instance limits.",
+      "longDescription": "PipeList displays every active Windows named pipe, its current open instance count, and maximum allowed instances.",
+      "howToUse": "Run inline with no arguments to list active named pipes.",
+      "docsSlug": "pipelist",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE968",
+      "presets": [
+        {
+          "label": "List Named Pipes",
+          "arguments": "",
+          "description": "Display all active named pipes and instance counts"
+        }
+      ]
+    },
+    {
+      "id": "procdump",
+      "displayName": "ProcDump",
+      "isGui": false,
+      "skipEula": false,
+      "category": "process",
+      "shortDescription": "Capture crash, hang, CPU-spike, and exception memory dumps from processes.",
+      "longDescription": "ProcDump monitors applications for CPU spikes, hung windows, unhandled exceptions, or performance counter thresholds and generates minidumps or full memory dumps for debugging.",
+      "howToUse": "Pass target process name or PID with -ma for full dump or -e to capture on unhandled exceptions.",
+      "docsSlug": "procdump",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uEBE8",
+      "presets": [
+        {
+          "label": "Usage & Examples",
+          "arguments": "-?",
+          "description": "Show ProcDump flags and usage examples"
+        },
+        {
+          "label": "Command Examples (-? -e)",
+          "arguments": "-? -e",
+          "description": "Display example ProcDump command lines"
+        }
+      ]
+    },
+    {
+      "id": "procexp",
+      "displayName": "Process Explorer",
+      "isGui": true,
+      "skipEula": false,
+      "category": "process",
+      "shortDescription": "Advanced Task Manager showing handles, DLLs, GPU/I/O, and process trees.",
+      "longDescription": "Process Explorer reveals which handles and DLLs every process has opened or loaded, tracks per-process CPU, memory, GPU, and I/O history, verifies signatures, and integrates VirusTotal checks.",
+      "howToUse": "Launch directly or elevated to inspect system/service processes. Press Ctrl+F inside Process Explorer to search for locked files or loaded DLLs.",
+      "docsSlug": "process-explorer",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE9D9",
+      "presets": [
+        {
+          "label": "Default GUI",
+          "arguments": "",
+          "description": "Open Process Explorer normally"
+        },
+        {
+          "label": "Start Minimized in Tray",
+          "arguments": "/t",
+          "description": "Launch minimized to the notification area"
+        },
+        {
+          "label": "Auto-Elevate",
+          "arguments": "/e",
+          "description": "Prompt to start with Administrator privileges"
+        }
+      ]
+    },
+    {
+      "id": "Procmon",
+      "displayName": "Process Monitor",
+      "isGui": true,
+      "skipEula": false,
+      "category": "process",
+      "shortDescription": "Real-time file system, Registry, network, and process/thread activity monitor.",
+      "longDescription": "Process Monitor combines the capabilities of legacy Filemon and Regmon with rich non-destructive filtering, full thread stacks with symbol support, boot-time logging, and detailed event properties.",
+      "howToUse": "Requires Administrator privileges to load its kernel filter driver. Press Ctrl+E to pause/resume capture and Ctrl+L to edit filters.",
+      "docsSlug": "procmon",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE9D9",
+      "presets": [
+        {
+          "label": "Default Capture",
+          "arguments": "",
+          "description": "Launch Process Monitor with default filters"
+        },
+        {
+          "label": "No Initial Capture",
+          "arguments": "/NoConnect",
+          "description": "Open UI without starting capture immediately"
+        },
+        {
+          "label": "Minimized Capture",
+          "arguments": "/Minimized",
+          "description": "Start capturing minimized to tray"
+        }
+      ]
+    },
+    {
+      "id": "PsExec",
+      "displayName": "PsExec",
+      "isGui": false,
+      "skipEula": false,
+      "category": "process",
+      "shortDescription": "Execute processes interactively on local or remote systems (including SYSTEM).",
+      "longDescription": "PsExec is a lightweight telnet-replacement that lets you run processes on remote systems with full console interactivity, without manually installing client software.",
+      "howToUse": "Run elevated in Terminal to execute commands as SYSTEM (-i -s) or on remote computers (\\\\computer).",
+      "docsSlug": "psexec",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE770",
+      "presets": [
+        {
+          "label": "Show Help",
+          "arguments": "-?",
+          "description": "Display PsExec command-line reference"
+        }
+      ]
+    },
+    {
+      "id": "psfile",
+      "displayName": "PsFile",
+      "isGui": false,
+      "skipEula": false,
+      "category": "networking",
+      "shortDescription": "List and close files opened remotely over SMB/network shares.",
+      "longDescription": "PsFile shows files opened remotely on the local system or a remote computer and allows administrators to close open remote file handles.",
+      "howToUse": "Run elevated with no arguments to list remotely opened files.",
+      "docsSlug": "psfile",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE8A5",
+      "presets": [
+        {
+          "label": "List Remote Open Files",
+          "arguments": "",
+          "description": "Show files currently opened remotely"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Display PsFile options"
+        }
+      ]
+    },
+    {
+      "id": "PsGetsid",
+      "displayName": "PsGetSid",
+      "isGui": false,
+      "skipEula": false,
+      "category": "security",
+      "shortDescription": "Translate Security Identifiers (SIDs) to account names and vice versa.",
+      "longDescription": "PsGetSid displays the SID of a computer or user account, or translates a given SID string back into its account name.",
+      "howToUse": "Run inline with your username or no arguments to show the local machine SID.",
+      "docsSlug": "psgetsid",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE756",
+      "presets": [
+        {
+          "label": "Current User SID",
+          "arguments": "\"%USERNAME%\"",
+          "description": "Show SID for the current Windows user"
+        },
+        {
+          "label": "Machine SID",
+          "arguments": "",
+          "description": "Display local computer SID"
+        }
+      ]
+    },
+    {
+      "id": "PsInfo",
+      "displayName": "PsInfo",
+      "isGui": false,
+      "skipEula": false,
+      "category": "sysinfo",
+      "shortDescription": "Gather OS, uptime, hardware, disk volume, and installed software summaries.",
+      "longDescription": "PsInfo queries local or remote Windows systems for OS build, uptime, CPU/RAM specs, disk volumes (-d), hotfixes (-h), and installed applications (-s).",
+      "howToUse": "Run inline with no arguments or -d to include disk volumes.",
+      "docsSlug": "psinfo",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE946",
+      "presets": [
+        {
+          "label": "System Summary",
+          "arguments": "-nobanner",
+          "description": "Show OS, uptime, CPU, and memory info"
+        },
+        {
+          "label": "System + Disks (-d)",
+          "arguments": "-d -nobanner",
+          "description": "Include disk volume sizes and free space"
+        },
+        {
+          "label": "Installed Software (-s)",
+          "arguments": "-s -nobanner",
+          "description": "List installed applications"
+        }
+      ]
+    },
+    {
+      "id": "pskill",
+      "displayName": "PsKill",
+      "isGui": false,
+      "skipEula": false,
+      "category": "process",
+      "shortDescription": "Terminate local or remote processes by name or process ID.",
+      "longDescription": "PsKill terminates processes on the local machine or remote Windows systems, optionally killing an entire process tree with -t.",
+      "howToUse": "Provide a process ID or name (add -t to terminate child processes as well).",
+      "docsSlug": "pskill",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uEA39",
+      "presets": [
+        {
+          "label": "Show Help",
+          "arguments": "-?",
+          "description": "Display PsKill usage"
+        }
+      ]
+    },
+    {
+      "id": "pslist",
+      "displayName": "PsList",
+      "isGui": false,
+      "skipEula": false,
+      "category": "process",
+      "shortDescription": "Show detailed CPU, memory, thread, and tree statistics for running processes.",
+      "longDescription": "PsList reports process statistics, thread details (-d), memory metrics (-m), and parent-child process trees (-t) locally or on remote machines.",
+      "howToUse": "Run inline with -t for a quick process tree or -m for memory statistics.",
+      "docsSlug": "pslist",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE8FD",
+      "presets": [
+        {
+          "label": "Process Tree (-t)",
+          "arguments": "-t",
+          "description": "Display running processes as a parent-child tree"
+        },
+        {
+          "label": "Memory Detail (-m)",
+          "arguments": "-m",
+          "description": "Show memory counters for every process"
+        },
+        {
+          "label": "CPU Overview",
+          "arguments": "",
+          "description": "List all running processes with CPU time"
+        }
+      ]
+    },
+    {
+      "id": "PsLoggedon",
+      "displayName": "PsLoggedOn",
+      "isGui": false,
+      "skipEula": false,
+      "category": "security",
+      "shortDescription": "See who is logged on locally or via network resource shares.",
+      "longDescription": "PsLoggedOn lists users logged on locally (by inspecting loaded registry hives) and users connected remotely via SMB shares.",
+      "howToUse": "Run inline with -l for local logons only.",
+      "docsSlug": "psloggedon",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE8D4",
+      "presets": [
+        {
+          "label": "Local Logons (-l)",
+          "arguments": "-l",
+          "description": "Show locally logged-on users"
+        },
+        {
+          "label": "All Logons",
+          "arguments": "",
+          "description": "Show local and network share logons"
+        }
+      ]
+    },
+    {
+      "id": "psloglist",
+      "displayName": "PsLogList",
+      "isGui": false,
+      "skipEula": false,
+      "category": "security",
+      "shortDescription": "Dump local or remote Windows Event Logs with filtering and formatting.",
+      "longDescription": "PsLogList retrieves entries from System, Application, or Security event logs locally or remotely with count (-n), severity, and date filters.",
+      "howToUse": "Run inline with -n 10 system to preview the latest 10 System log events.",
+      "docsSlug": "psloglist",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE7C3",
+      "presets": [
+        {
+          "label": "Last 10 System Events",
+          "arguments": "-n 10 -s system",
+          "description": "Show 10 most recent System event log entries"
+        },
+        {
+          "label": "Last 10 App Events",
+          "arguments": "-n 10 -s application",
+          "description": "Show 10 most recent Application events"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show PsLogList switches"
+        }
+      ]
+    },
+    {
+      "id": "pspasswd",
+      "displayName": "PsPasswd",
+      "isGui": false,
+      "skipEula": false,
+      "category": "security",
+      "shortDescription": "Change local or remote account passwords from the command line.",
+      "longDescription": "PsPasswd lets administrators update user account passwords on local or multiple remote Windows computers.",
+      "howToUse": "Run elevated in Terminal with <username> <newpassword>.",
+      "docsSlug": "pspasswd",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE8D7",
+      "presets": [
+        {
+          "label": "Show Help",
+          "arguments": "-?",
+          "description": "Display PsPasswd usage"
+        }
+      ]
+    },
+    {
+      "id": "psping",
+      "displayName": "PsPing",
+      "isGui": false,
+      "skipEula": false,
+      "category": "networking",
+      "shortDescription": "Measure ICMP ping, TCP connection latency, and TCP/UDP bandwidth histograms.",
+      "longDescription": "PsPing implements ICMP ping, TCP port connectivity latency tests, and client-server TCP/UDP bandwidth and latency histograms.",
+      "howToUse": "Run inline with a host or host:port (e.g., 1.1.1.1:443) for a TCP latency benchmark.",
+      "docsSlug": "psping",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uEC4A",
+      "presets": [
+        {
+          "label": "TCP Latency 1.1.1.1:443",
+          "arguments": "-n 4 1.1.1.1:443",
+          "description": "4 TCP handshake probes to Cloudflare DNS"
+        },
+        {
+          "label": "ICMP Ping 1.1.1.1",
+          "arguments": "-n 4 1.1.1.1",
+          "description": "4 ICMP ping probes to 1.1.1.1"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Display PsPing switches"
+        }
+      ]
+    },
+    {
+      "id": "PsService",
+      "displayName": "PsService",
+      "isGui": false,
+      "skipEula": false,
+      "category": "process",
+      "shortDescription": "View, query, start, stop, restart, and configure Windows services.",
+      "longDescription": "PsService is a command-line service viewer and controller that works locally and remotely, including dependency inspection and security descriptors.",
+      "howToUse": "Run query to list active services or depend <service> to inspect dependencies.",
+      "docsSlug": "psservice",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE912",
+      "presets": [
+        {
+          "label": "Active Services",
+          "arguments": "query -s active",
+          "description": "List all currently running Windows services"
+        },
+        {
+          "label": "All Services",
+          "arguments": "query -s all",
+          "description": "List all services and status"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Display PsService commands"
+        }
+      ]
+    },
+    {
+      "id": "psshutdown",
+      "displayName": "PsShutdown",
+      "isGui": false,
+      "skipEula": false,
+      "category": "misc",
+      "shortDescription": "Shut down, restart, lock, log off, or sleep local or remote computers.",
+      "longDescription": "PsShutdown provides command-line control over system power states with countdown timers, custom messages, and remote execution support.",
+      "howToUse": "Run with -? to inspect options before executing any power command.",
+      "docsSlug": "psshutdown",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE7E8",
+      "presets": [
+        {
+          "label": "Show Help",
+          "arguments": "-?",
+          "description": "Display PsShutdown options safely"
+        }
+      ]
+    },
+    {
+      "id": "pssuspend",
+      "displayName": "PsSuspend",
+      "isGui": false,
+      "skipEula": false,
+      "category": "process",
+      "shortDescription": "Suspend and resume local or remote processes without terminating them.",
+      "longDescription": "PsSuspend pauses a CPU-intensive or misbehaving process so you can inspect or reclaim resources, and later resumes it with -r.",
+      "howToUse": "Run with a process name or PID to suspend, or add -r to resume.",
+      "docsSlug": "pssuspend",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE769",
+      "presets": [
+        {
+          "label": "Show Help",
+          "arguments": "-?",
+          "description": "Display PsSuspend usage"
+        }
+      ]
+    },
+    {
+      "id": "RAMMap",
+      "displayName": "RAMMap",
+      "isGui": true,
+      "skipEula": false,
+      "category": "sysinfo",
+      "shortDescription": "Deep physical memory analyzer showing Standby, Modified, Kernel, and File caches.",
+      "longDescription": "RAMMap breaks down exactly how Windows assigns physical RAM across active processes, standby lists, page tables, driver locked pages, and cached files, and can empty standby/working sets.",
+      "howToUse": "Requires Administrator privileges to read physical memory allocation tables.",
+      "docsSlug": "rammap",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE946",
+      "presets": []
+    },
+    {
+      "id": "RDCMan",
+      "displayName": "RDCMan",
+      "isGui": true,
+      "skipEula": true,
+      "category": "networking",
+      "shortDescription": "Manage, organize, and connect to multiple Remote Desktop (RDP) sessions.",
+      "longDescription": "Remote Desktop Connection Manager (RDCMan) groups multiple RDP servers into hierarchies with inherited credentials, live thumbnails, and tabbed full-screen switching.",
+      "howToUse": "Launch RDCMan to open or create .rdg server group files.",
+      "docsSlug": "rdcman",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE774",
+      "presets": []
+    },
+    {
+      "id": "RegDelNull",
+      "displayName": "RegDelNull",
+      "isGui": false,
+      "skipEula": false,
+      "category": "sysinfo",
+      "shortDescription": "Scan for and delete Registry keys containing embedded null characters.",
+      "longDescription": "RegDelNull searches Registry hives for keys that contain embedded null characters (which standard Regedit cannot open or remove) and offers to delete them.",
+      "howToUse": "Run inline with HKCU -s to scan Current User safely (read-only unless you confirm deletion).",
+      "docsSlug": "regdelnull",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE75C",
+      "presets": [
+        {
+          "label": "Scan HKCU",
+          "arguments": "HKCU -s",
+          "description": "Scan HKEY_CURRENT_USER for embedded-null keys"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show RegDelNull options"
+        }
+      ]
+    },
+    {
+      "id": "regjump",
+      "displayName": "RegJump",
+      "isGui": false,
+      "skipEula": false,
+      "category": "sysinfo",
+      "shortDescription": "Open Registry Editor directly at a specified Registry key path.",
+      "longDescription": "Regjump launches Regedit and jumps straight to the path you supply on the command line (or from your clipboard with -c), supporting shorthand roots like HKLM and HKCU.",
+      "howToUse": "Pass a registry path such as HKCU\\Software\\Microsoft or -c to jump to the path on your clipboard. Launches Registry Editor detached so it stays open.",
+      "docsSlug": "regjump",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE8A7",
+      "presets": [
+        {
+          "label": "Jump to Clipboard (-c)",
+          "arguments": "-c",
+          "description": "Open Regedit at the registry path currently in your clipboard"
+        },
+        {
+          "label": "Jump to HKCU\\Software",
+          "arguments": "HKCU\\Software",
+          "description": "Open Regedit at HKCU\\Software"
+        }
+      ]
+    },
+    {
+      "id": "ru",
+      "displayName": "RU",
+      "isGui": false,
+      "skipEula": false,
+      "category": "sysinfo",
+      "shortDescription": "Report Registry key space consumption and subkey counts (like DU for Registry).",
+      "longDescription": "RU (Registry Usage) calculates the byte size and value/key count of Registry keys with optional recursion depth (-l).",
+      "howToUse": "Run inline with -l 1 HKCU\\Software to inspect top-level Registry usage.",
+      "docsSlug": "ru",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE9D5",
+      "presets": [
+        {
+          "label": "HKCU\\Software Depth 1",
+          "arguments": "-l 1 HKCU\\Software",
+          "description": "Measure top-level keys under HKCU\\Software"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show RU usage"
+        }
+      ]
+    },
+    {
+      "id": "sdelete",
+      "displayName": "SDelete",
+      "isGui": false,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Securely overwrite files or zero/clean free disk space (DoD 5220.22-M).",
+      "longDescription": "SDelete securely wipes sensitive files or cleans/zeroes free disk space (useful for compacting virtual disks like VHDX) using multi-pass overwrite patterns.",
+      "howToUse": "Use -z <drive> to zero free space or -p <passes> <file> to securely delete a file.",
+      "docsSlug": "sdelete",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE74D",
+      "presets": [
+        {
+          "label": "Show Help",
+          "arguments": "-?",
+          "description": "Display SDelete flags safely without modifying data"
+        }
+      ]
+    },
+    {
+      "id": "ShareEnum",
+      "displayName": "ShareEnum",
+      "isGui": true,
+      "skipEula": false,
+      "category": "networking",
+      "shortDescription": "Scan network file shares and audit their share & NTFS security permissions.",
+      "longDescription": "ShareEnum enumerates SMB file shares across your local machine or network domain and highlights overly permissive access control lists.",
+      "howToUse": "Launch and click Refresh to scan accessible network shares.",
+      "docsSlug": "shareenum",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE774",
+      "presets": []
+    },
+    {
+      "id": "ShellRunas",
+      "displayName": "ShellRunas",
+      "isGui": true,
+      "skipEula": false,
+      "category": "process",
+      "shortDescription": "Launch programs under a different user account via Explorer shell context menu.",
+      "longDescription": "ShellRunas provides functionality similar to the classic Run As shell verb, allowing you to launch executables under alternate credentials from Explorer or the command line.",
+      "howToUse": "Run with /reg to add 'Run as different user' to Explorer's context menu, or /unreg to remove it.",
+      "docsSlug": "shellrunas",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE77B",
+      "presets": [
+        {
+          "label": "Register Context Menu",
+          "arguments": "/reg",
+          "description": "Register ShellRunas in Windows Explorer"
+        },
+        {
+          "label": "Unregister Context Menu",
+          "arguments": "/unreg",
+          "description": "Remove ShellRunas from Explorer"
+        }
+      ]
+    },
+    {
+      "id": "sigcheck",
+      "displayName": "Sigcheck",
+      "isGui": false,
+      "skipEula": false,
+      "category": "security",
+      "shortDescription": "Verify digital signatures, file versions, hashes, and VirusTotal status.",
+      "longDescription": "Sigcheck inspects executables and catalogs for Authenticode signatures, timestamps, SHA-256 hashes (-h), manifest info (-m), and optional VirusTotal lookups (-v).",
+      "howToUse": "Run inline on any file or folder (e.g., -h -a <file> for full signature + hash report).",
+      "docsSlug": "sigcheck",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE930",
+      "presets": [
+        {
+          "label": "Check notepad.exe",
+          "arguments": "-a -h -nobanner C:\\Windows\\System32\\notepad.exe",
+          "description": "Verify signature, version, and hashes of notepad.exe"
+        },
+        {
+          "label": "Check Trusted Roots (-t)",
+          "arguments": "-t -nobanner",
+          "description": "Dump trusted root certificate store"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show Sigcheck options"
+        }
+      ]
+    },
+    {
+      "id": "streams",
+      "displayName": "Streams",
+      "isGui": false,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Inspect or remove NTFS Alternate Data Streams (such as Zone.Identifier).",
+      "longDescription": "Streams scans files and directories for hidden NTFS Alternate Data Streams (ADS), commonly used by browsers to attach Zone.Identifier 'Mark of the Web' tags, and can delete them with -d.",
+      "howToUse": "Run with a directory path (add -s for recursive scan).",
+      "docsSlug": "streams",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE8B7",
+      "presets": [
+        {
+          "label": "Scan Downloads",
+          "arguments": "\"%USERPROFILE%\\Downloads\\*\"",
+          "description": "Inspect Alternate Data Streams in Downloads"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show Streams options"
+        }
+      ]
+    },
+    {
+      "id": "strings",
+      "displayName": "Strings",
+      "isGui": false,
+      "skipEula": false,
+      "category": "misc",
+      "shortDescription": "Extract ASCII and Unicode strings from binary executables and dump files.",
+      "longDescription": "Strings scans binary files for embedded ANSI and UTF-16 Unicode strings (minimum 3 characters by default), essential for reverse engineering and malware/binary triage.",
+      "howToUse": "Pass a binary path and optional -n <minlen> to extract printable strings.",
+      "docsSlug": "strings",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE8D2",
+      "presets": [
+        {
+          "label": "Inspect notepad.exe",
+          "arguments": "-nobanner -n 8 \"%SystemRoot%\\System32\\notepad.exe\"",
+          "description": "Extract strings (8+ chars) from notepad.exe"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show Strings switches"
+        }
+      ]
+    },
+    {
+      "id": "sync",
+      "displayName": "Sync",
+      "isGui": false,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Flush all dirty file-system cache buffers to disk (Windows equivalent of Unix sync).",
+      "longDescription": "Sync forces Windows to flush cached file-system writes to disk for all fixed drives or specified removable drives before disconnecting or rebooting.",
+      "howToUse": "Run elevated with no arguments to flush all fixed drives, or -r for removable media.",
+      "docsSlug": "sync",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE895",
+      "presets": [
+        {
+          "label": "Show Help",
+          "arguments": "-?",
+          "description": "Display Sync options"
+        },
+        {
+          "label": "Flush Removable (-r)",
+          "arguments": "-r",
+          "description": "Flush cached data to removable drives"
+        }
+      ]
+    },
+    {
+      "id": "Sysmon",
+      "displayName": "Sysmon",
+      "isGui": false,
+      "skipEula": false,
+      "category": "security",
+      "shortDescription": "System service & driver that logs deep process, network, and file telemetry to Event Log.",
+      "longDescription": "System Monitor (Sysmon) stays resident across reboots to log detailed security telemetry, process creation with hashes, network connections, driver loads, image loads, and file creation, to the Windows Event Log.",
+      "howToUse": "Requires Administrator privileges. Use -c to inspect current Sysmon configuration if installed.",
+      "docsSlug": "sysmon",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE9D9",
+      "presets": [
+        {
+          "label": "Show Config (-c)",
+          "arguments": "-c",
+          "description": "Display active Sysmon configuration (if installed)"
+        },
+        {
+          "label": "Schema Reference (-s)",
+          "arguments": "-s",
+          "description": "Print Sysmon XML configuration schema"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show Sysmon installation and config flags"
+        }
+      ]
+    },
+    {
+      "id": "tcpvcon",
+      "displayName": "Tcpvcon",
+      "isGui": false,
+      "skipEula": false,
+      "category": "networking",
+      "shortDescription": "Command-line companion to TCPView for dumping active TCP/UDP endpoints.",
+      "longDescription": "Tcpvcon prints active TCP and UDP endpoints with owning process names, PIDs, states, and optional CSV output (-c) for scripting.",
+      "howToUse": "Run inline with -a to show all sockets or -a -n to skip DNS lookups for speed.",
+      "docsSlug": "tcpview",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE774",
+      "presets": [
+        {
+          "label": "All Connections (-a -n)",
+          "arguments": "-a -n",
+          "description": "List all TCP/UDP endpoints without DNS delay"
+        },
+        {
+          "label": "CSV Format (-a -c -n)",
+          "arguments": "-a -c -n",
+          "description": "Output all endpoints as CSV"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show Tcpvcon options"
+        }
+      ]
+    },
+    {
+      "id": "tcpview",
+      "displayName": "TCPView",
+      "isGui": true,
+      "skipEula": false,
+      "category": "networking",
+      "shortDescription": "Real-time viewer of all TCP and UDP endpoints, processes, and traffic counters.",
+      "longDescription": "TCPView shows detailed listings of every active TCP and UDP socket on your system, including owning process, local/remote address, state, and sent/received bytes, and lets you close connections.",
+      "howToUse": "Launch normally or elevated (elevation enables closing active connections and seeing all system processes).",
+      "docsSlug": "tcpview",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE774",
+      "presets": []
+    },
+    {
+      "id": "Testlimit",
+      "displayName": "Testlimit",
+      "isGui": false,
+      "skipEula": false,
+      "category": "misc",
+      "shortDescription": "Stress-test Windows handle, memory, GDI, USER, and thread limits.",
+      "longDescription": "Testlimit intentionally consumes specified Windows resources (handles, virtual memory, GDI/USER objects, processes/threads) to test OS and app resilience.",
+      "howToUse": "Use -? to inspect switches before allocating stress resources.",
+      "docsSlug": "testlimit",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE945",
+      "presets": [
+        {
+          "label": "Show Help",
+          "arguments": "-?",
+          "description": "Display Testlimit options safely"
+        }
+      ]
+    },
+    {
+      "id": "vmmap",
+      "displayName": "VMMap",
+      "isGui": true,
+      "skipEula": false,
+      "category": "process",
+      "shortDescription": "Visualize virtual and physical memory usage breakdown of any process.",
+      "longDescription": "VMMap is a process virtual and physical memory analysis utility showing committed memory types, working set, heap allocations, mapped files, and fragmentation timelines.",
+      "howToUse": "Launch VMMap and select any running process (or start a new process) to inspect its virtual memory map.",
+      "docsSlug": "vmmap",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE9D9",
+      "presets": [
+        {
+          "label": "Open GUI",
+          "arguments": "",
+          "description": "Launch VMMap interactive memory analyzer"
+        }
+      ]
+    },
+    {
+      "id": "Volumeid",
+      "displayName": "VolumeID",
+      "isGui": false,
+      "skipEula": false,
+      "category": "filedisk",
+      "shortDescription": "Change the volume serial number (XXXX-XXXX) of FAT or NTFS drives.",
+      "longDescription": "VolumeID lets you set the 32-bit volume serial ID on FAT and NTFS volumes (requires reboot for NTFS changes to take effect).",
+      "howToUse": "Run elevated with <drive:> <xxxx-xxxx>.",
+      "docsSlug": "volumeid",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE8EC",
+      "presets": [
+        {
+          "label": "Show Help",
+          "arguments": "-?",
+          "description": "Display VolumeID syntax"
+        }
+      ]
+    },
+    {
+      "id": "whois",
+      "displayName": "Whois",
+      "isGui": false,
+      "skipEula": false,
+      "category": "networking",
+      "shortDescription": "Query WHOIS domain registration and ownership records from the command line.",
+      "longDescription": "Whois performs WHOIS lookups for domain names and IP blocks, following referral servers automatically.",
+      "howToUse": "Pass any domain name such as microsoft.com or sysinternals.com.",
+      "docsSlug": "whois",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE773",
+      "presets": [
+        {
+          "label": "Lookup sysinternals.com",
+          "arguments": "-v sysinternals.com",
+          "description": "Query WHOIS record for sysinternals.com"
+        },
+        {
+          "label": "Lookup microsoft.com",
+          "arguments": "microsoft.com",
+          "description": "Query WHOIS record for microsoft.com"
+        }
+      ]
+    },
+    {
+      "id": "Winobj",
+      "displayName": "WinObj",
+      "isGui": true,
+      "skipEula": false,
+      "category": "sysinfo",
+      "shortDescription": "Explore the native Windows NT Kernel Object Manager namespace.",
+      "longDescription": "WinObj displays the internal NT Object Manager hierarchy, including \\Device, \\GLOBAL??, \\BaseNamedObjects, symbolic links, events, sections, and driver objects, with security descriptor inspection.",
+      "howToUse": "Launch elevated to view protected kernel directories and object security descriptors.",
+      "docsSlug": "winobj",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE946",
+      "presets": []
+    },
+    {
+      "id": "ZoomIt",
+      "displayName": "ZoomIt",
+      "isGui": true,
+      "skipEula": false,
+      "category": "misc",
+      "shortDescription": "Screen zoom, live annotation, snipping, break timer, and screen recording tool.",
+      "longDescription": "ZoomIt is Mark Russinovich's iconic presentation utility for zooming in (Ctrl+1), live zoom (Ctrl+4), drawing annotations (Ctrl+2), break timers (Ctrl+3), and screen recording (Ctrl+5).",
+      "howToUse": "Launch ZoomIt to run it in your system tray. Note: PowerToys also includes a built-in ZoomIt module, avoid running both simultaneously.",
+      "docsSlug": "zoomit",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE8A3",
+      "presets": [
+        {
+          "label": "Launch ZoomIt",
+          "arguments": "",
+          "description": "Start ZoomIt in the notification area"
+        }
+      ]
+    }
+  ]
+}

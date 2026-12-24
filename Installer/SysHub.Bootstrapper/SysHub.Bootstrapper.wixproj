@@ -1,0 +1,18 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputType>Bundle</OutputType>
+    <OutputName>SysHubSetup-x64</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <AppVersion Condition="'$(AppVersion)' == ''">1.0.0.0</AppVersion>
+    <MsiPath Condition="'$(MsiPath)' == ''">$(MSBuildThisFileDirectory)..\SysHub.Msi\bin\x64\Release\SysHub-x64.msi</MsiPath>
+    <RunnerExePath Condition="'$(RunnerExePath)' == ''">$(MSBuildThisFileDirectory)..\..\publish\win-x64\SysHub.exe</RunnerExePath>
+    <DefineConstants>AppVersion=$(AppVersion);MsiPath=$(MsiPath);RunnerExePath=$(RunnerExePath)</DefineConstants>
+    <!-- AcquireSysinternals intentionally runs PerMachine="no" (user context) so WinGet / Microsoft Store succeeds -->
+    <SuppressSpecificWarnings>1140</SuppressSpecificWarnings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Bal.wixext" Version="5.0.2" />
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>

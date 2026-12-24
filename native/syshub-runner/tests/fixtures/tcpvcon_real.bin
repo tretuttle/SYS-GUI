@@ -1,0 +1,249 @@
+TCP,sshd.exe,4192,LISTENING,0.0.0.0,0.0.0.0
+TCP,svchost.exe,1956,LISTENING,0.0.0.0,0.0.0.0
+TCP,System,4,LISTENING,198.51.100.10,0.0.0.0
+TCP,System,4,LISTENING,192.0.2.10,0.0.0.0
+TCP,System,4,LISTENING,192.0.2.1,0.0.0.0
+TCP,tailscaled.exe,7328,LISTENING,198.51.100.10,0.0.0.0
+TCP,vmms.exe,2908,LISTENING,0.0.0.0,0.0.0.0
+TCP,svchost.exe,8048,LISTENING,0.0.0.0,0.0.0.0
+TCP,T3 Code (Nightly).exe,23136,LISTENING,0.0.0.0,0.0.0.0
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,LISTENING,127.0.0.1,0.0.0.0
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,192.0.2.10,192.0.2.99
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,192.0.2.10,192.0.2.99
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,192.0.2.10,192.0.2.99
+TCP,svchost.exe,2416,LISTENING,0.0.0.0,0.0.0.0
+TCP,makepad-app-devhub.exe,20728,ESTABLISHED,192.0.2.10,192.0.2.99
+TCP,makepad-app-devhub.exe,20728,LISTENING,192.0.2.10,0.0.0.0
+TCP,lghub_agent.exe,21312,LISTENING,127.0.0.1,0.0.0.0
+TCP,lghub_updater.exe,4496,LISTENING,127.0.0.1,0.0.0.0
+TCP,tailscaled.exe,7328,LISTENING,198.51.100.10,0.0.0.0
+TCP,EpicGamesLauncher.exe,35116,LISTENING,127.0.0.1,0.0.0.0
+TCP,lghub_agent.exe,21312,LISTENING,127.0.0.1,0.0.0.0
+TCP,artcraft-launcher.exe,22520,LISTENING,127.0.0.1,0.0.0.0
+TCP,EpicGamesLauncher.exe,35116,ESTABLISHED,192.0.2.10,203.0.113.1
+TCP,T3 Code (Nightly).exe,25996,ESTABLISHED,198.51.100.10,198.51.100.99
+TCP,T3 Code (Nightly).exe,25996,ESTABLISHED,192.0.2.10,203.0.113.2
+TCP,cloudflared.exe,17208,LISTENING,127.0.0.1,0.0.0.0
+TCP,lsass.exe,1576,LISTENING,0.0.0.0,0.0.0.0
+TCP,wininit.exe,1460,LISTENING,0.0.0.0,0.0.0.0
+TCP,svchost.exe,2260,LISTENING,0.0.0.0,0.0.0.0
+TCP,svchost.exe,2128,LISTENING,0.0.0.0,0.0.0.0
+TCP,spoolsv.exe,3856,LISTENING,0.0.0.0,0.0.0.0
+TCP,tailscaled.exe,4800,ESTABLISHED,192.0.2.10,203.0.113.3
+TCP,svchost.exe,8612,LISTENING,0.0.0.0,0.0.0.0
+TCP,services.exe,1548,LISTENING,0.0.0.0,0.0.0.0
+TCP,svchost.exe,2260,ESTABLISHED,192.0.2.10,203.0.113.4
+TCP,msedgewebview2.exe,34632,ESTABLISHED,192.0.2.10,203.0.113.5
+TCP,artcraft-launcher.exe,22520,CLOSE_WAIT,192.0.2.10,203.0.113.6
+TCP,artcraft-launcher.exe,22520,CLOSE_WAIT,192.0.2.10,203.0.113.7
+TCP,artcraft-launcher.exe,22520,CLOSE_WAIT,192.0.2.10,203.0.113.6
+TCP,artcraft-launcher.exe,22520,CLOSE_WAIT,192.0.2.10,203.0.113.7
+TCP,ss_conn_service.exe,4240,LISTENING,127.0.0.1,0.0.0.0
+TCP,ss_conn_service2.exe,4216,LISTENING,127.0.0.1,0.0.0.0
+TCP,T3 Code (Nightly).exe,25996,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,zen.exe,24660,ESTABLISHED,192.0.2.10,203.0.113.8
+TCP,cloudflared.exe,17208,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.9
+TCP,zen.exe,24660,ESTABLISHED,192.0.2.10,203.0.113.9
+TCP,artcraft-launcher.exe,22520,ESTABLISHED,192.0.2.10,203.0.113.10
+TCP,agy.EXE,24640,ESTABLISHED,192.0.2.10,203.0.113.11
+TCP,agy.EXE,24640,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,agy.EXE,24640,ESTABLISHED,192.0.2.10,203.0.113.11
+TCP,node.exe,32476,ESTABLISHED,192.0.2.10,203.0.113.12
+TCP,node.exe,33644,ESTABLISHED,192.0.2.10,203.0.113.12
+TCP,node.exe,25424,ESTABLISHED,192.0.2.10,203.0.113.12
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,node.exe,38660,ESTABLISHED,192.0.2.10,203.0.113.12
+TCP,node.exe,33220,ESTABLISHED,192.0.2.10,203.0.113.12
+TCP,node.exe,16764,ESTABLISHED,192.0.2.10,203.0.113.12
+TCP,T3 Code (Nightly).exe,28396,ESTABLISHED,192.0.2.10,203.0.113.13
+TCP,node.exe,21696,ESTABLISHED,192.0.2.10,203.0.113.12
+TCP,node.exe,11144,ESTABLISHED,192.0.2.10,203.0.113.12
+TCP,node.exe,8060,ESTABLISHED,192.0.2.10,203.0.113.12
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.11
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.11
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.14
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.15
+TCP,T3 Code (Nightly).exe,25996,ESTABLISHED,192.0.2.10,203.0.113.16
+TCP,artcraft-launcher.exe,22520,CLOSE_WAIT,192.0.2.10,203.0.113.17
+TCP,artcraft-launcher.exe,22520,CLOSE_WAIT,192.0.2.10,203.0.113.18
+TCP,agy.EXE,21688,ESTABLISHED,192.0.2.10,203.0.113.19
+TCP,artcraft-launcher.exe,22520,CLOSE_WAIT,192.0.2.10,203.0.113.20
+TCP,artcraft-launcher.exe,22520,CLOSE_WAIT,192.0.2.10,203.0.113.20
+TCP,artcraft-launcher.exe,22520,CLOSE_WAIT,192.0.2.10,203.0.113.20
+TCP,T3 Code (Nightly).exe,23136,LISTENING,127.0.0.1,0.0.0.0
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,25996,ESTABLISHED,198.51.100.10,198.51.100.99
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.21
+TCP,agy.EXE,21688,ESTABLISHED,192.0.2.10,203.0.113.11
+TCP,agy.EXE,21688,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,agy.EXE,21688,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.22
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.23
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.24
+TCP,agy.EXE,21688,ESTABLISHED,192.0.2.10,203.0.113.11
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.24
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.15
+TCP,zen.exe,24660,ESTABLISHED,192.0.2.10,203.0.113.25
+TCP,zen.exe,24660,ESTABLISHED,192.0.2.10,203.0.113.26
+TCP,zen.exe,24660,ESTABLISHED,192.0.2.10,203.0.113.27
+TCP,zen.exe,24660,ESTABLISHED,192.0.2.10,203.0.113.28
+TCP,msedgewebview2.exe,34632,ESTABLISHED,192.0.2.10,203.0.113.29
+TCP,tailscaled.exe,7328,ESTABLISHED,192.0.2.10,203.0.113.30
+TCP,T3 Code (Nightly).exe,25996,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,agy.EXE,21688,LISTENING,127.0.0.1,0.0.0.0
+TCP,agy.EXE,21688,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,zen.exe,24660,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,zen.exe,24660,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,25996,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,tailscaled.exe,7328,ESTABLISHED,192.0.2.10,203.0.113.31
+TCP,makepad-app-devhub.exe,20728,LISTENING,127.0.0.1,0.0.0.0
+TCP,makepad-app-devhub.exe,20728,LISTENING,127.0.0.1,0.0.0.0
+TCP,EpicGamesLauncher.exe,35116,CLOSE_WAIT,192.0.2.10,203.0.113.32
+TCP,EpicGamesLauncher.exe,35116,ESTABLISHED,192.0.2.10,203.0.113.33
+TCP,logioptionsplus_agent.exe,10772,LISTENING,0.0.0.0,0.0.0.0
+TCP,agy.EXE,24640,LISTENING,127.0.0.1,0.0.0.0
+TCP,agy.EXE,24640,ESTABLISHED,192.0.2.10,203.0.113.34
+TCP,agy.EXE,24640,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,LISTENING,127.0.0.1,0.0.0.0
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,artcraft-launcher.exe,22520,CLOSE_WAIT,192.0.2.10,203.0.113.35
+TCP,T3 Code (Nightly).exe,25996,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,svchost.exe,10688,ESTABLISHED,192.0.2.10,203.0.113.36
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.15
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.14
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,agy.EXE,24640,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.22
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.24
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.24
+TCP,[System Process],0,TIME_WAIT,192.0.2.10,203.0.113.15
+TCP,EpicGamesLauncher.exe,35116,ESTABLISHED,192.0.2.10,203.0.113.37
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,T3 Code (Nightly).exe,23136,ESTABLISHED,192.0.2.10,203.0.113.15
+TCP,T3 Code (Nightly).exe,25996,ESTABLISHED,198.51.100.10,198.51.100.99
+TCP,System,4,LISTENING,0.0.0.0,0.0.0.0
+TCP,System,4,LISTENING,0.0.0.0,0.0.0.0
+TCP,usbipd.exe,5056,LISTENING,0.0.0.0,0.0.0.0
+TCP,System,4,LISTENING,0.0.0.0,0.0.0.0
+UDP,svchost.exe,2260,*,0.0.0.0,*
+UDP,svchost.exe,2260,*,192.0.2.1,*
+UDP,svchost.exe,2260,*,192.0.2.1,*
+UDP,System,4,*,198.51.100.10,*
+UDP,System,4,*,192.0.2.10,*
+UDP,System,4,*,192.0.2.1,*
+UDP,System,4,*,198.51.100.10,*
+UDP,System,4,*,192.0.2.10,*
+UDP,System,4,*,192.0.2.1,*
+UDP,svchost.exe,2260,*,0.0.0.0,*
+UDP,svchost.exe,8112,*,198.51.100.10,*
+UDP,svchost.exe,8112,*,127.0.0.1,*
+UDP,svchost.exe,8112,*,192.0.2.10,*
+UDP,svchost.exe,8112,*,192.0.2.1,*
+UDP,svchost.exe,8048,*,0.0.0.0,*
+UDP,svchost.exe,3544,*,0.0.0.0,*
+UDP,svchost.exe,3544,*,0.0.0.0,*
+UDP,svchost.exe,2260,*,0.0.0.0,*
+UDP,svchost.exe,2416,*,0.0.0.0,*
+UDP,YouTube Music.exe,33240,*,0.0.0.0,*
+UDP,YouTube Music.exe,33240,*,0.0.0.0,*
+UDP,svchost.exe,2736,*,0.0.0.0,*
+UDP,YouTube Music.exe,33240,*,0.0.0.0,*
+UDP,svchost.exe,2736,*,0.0.0.0,*
+UDP,tailscaled.exe,7328,*,0.0.0.0,*
+UDP,T3 Code (Nightly).exe,25996,*,0.0.0.0,*
+UDP,svchost.exe,3544,*,0.0.0.0,*
+UDP,svchost.exe,2260,*,0.0.0.0,*
+UDP,svchost.exe,2260,*,0.0.0.0,*
+UDP,zen.exe,24660,*,0.0.0.0,*
+UDP,T3 Code (Nightly).exe,25996,*,0.0.0.0,*
+UDP,svchost.exe,2260,*,127.0.0.1,*
+UDP,T3 Code (Nightly).exe,25996,*,0.0.0.0,*
+UDP,svchost.exe,8112,*,198.51.100.10,*
+UDP,svchost.exe,8112,*,192.0.2.10,*
+UDP,svchost.exe,8112,*,127.0.0.1,*
+UDP,svchost.exe,8112,*,192.0.2.1,*
+UDP,logioptionsplus_agent.exe,10772,*,0.0.0.0,*
+UDP,logioptionsplus_agent.exe,10772,*,0.0.0.0,*
+UDP,remoting_network.exe,6460,*,0.0.0.0,*
+UDP,T3 Code (Nightly).exe,25996,*,0.0.0.0,*
+UDP,YouTube Music.exe,33240,*,0.0.0.0,*
+UDP,YouTube Music.exe,33240,*,0.0.0.0,*
+UDP,YouTube Music.exe,33240,*,0.0.0.0,*
+UDP,svchost.exe,2736,*,0.0.0.0,*
+UDP,cloudflared.exe,17208,*,0.0.0.0,*
+UDP,cloudflared.exe,17208,*,0.0.0.0,*
+UDP,cloudflared.exe,17208,*,0.0.0.0,*
+UDP,svchost.exe,2736,*,0.0.0.0,*
+UDP,cloudflared.exe,17208,*,0.0.0.0,*
+TCPV6,sshd.exe,4192,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,svchost.exe,1956,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,tailscaled.exe,7328,LISTENING,[2001:db8::100],[0:0:0:0:0:0:0:0]
+TCPV6,System,4,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,vmms.exe,2908,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,System,4,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,usbipd.exe,5056,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,svchost.exe,8048,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,System,4,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,EpicGamesLauncher.exe,35116,LISTENING,[0:0:0:0:0:0:0:1],[0:0:0:0:0:0:0:0]
+TCPV6,tailscaled.exe,7328,LISTENING,[2001:db8::100],[0:0:0:0:0:0:0:0]
+TCPV6,lsass.exe,1576,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,wininit.exe,1460,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,svchost.exe,2260,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,svchost.exe,2128,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,spoolsv.exe,3856,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,svchost.exe,8612,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,services.exe,1548,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+UDPV6,svchost.exe,2260,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,8112,*,[0:0:0:0:0:0:0:1],*
+UDPV6,svchost.exe,8112,*,[fe80::1],*
+UDPV6,svchost.exe,8112,*,[fe80::2],*
+UDPV6,svchost.exe,8112,*,[fe80::3],*
+UDPV6,svchost.exe,8048,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,3544,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,3544,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,2260,*,[0:0:0:0:0:0:0:0],*
+UDPV6,YouTube Music.exe,33240,*,[0:0:0:0:0:0:0:0],*
+UDPV6,YouTube Music.exe,33240,*,[0:0:0:0:0:0:0:0],*
+UDPV6,YouTube Music.exe,33240,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,2736,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,2736,*,[0:0:0:0:0:0:0:0],*
+UDPV6,tailscaled.exe,7328,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,2736,*,[0:0:0:0:0:0:0:0],*
+UDPV6,cloudflared.exe,17208,*,[0:0:0:0:0:0:0:0],*
+UDPV6,cloudflared.exe,17208,*,[0:0:0:0:0:0:0:0],*
+UDPV6,cloudflared.exe,17208,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,3544,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,2260,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,8112,*,[fe80::2],*
+UDPV6,svchost.exe,8112,*,[fe80::3],*
+UDPV6,svchost.exe,8112,*,[0:0:0:0:0:0:0:1],*
+UDPV6,svchost.exe,8112,*,[fe80::1],*
+UDPV6,svchost.exe,2736,*,[0:0:0:0:0:0:0:0],*
+UDPV6,cloudflared.exe,17208,*,[0:0:0:0:0:0:0:0],*

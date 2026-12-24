@@ -1,0 +1,616 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="SysinternalsHub.Views.LiveMonitorPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls"
+    xmlns:localControls="using:SysinternalsHub.Controls"
+    xmlns:services="using:SysinternalsHub.Services"
+    xmlns:tabular="using:Microsoft.UI.Xaml.Controls.Tabular"
+    NavigationCacheMode="Required">
+
+    <Grid
+        x:Name="PageRootGrid"
+        Padding="28,16,28,22"
+        RowSpacing="14"
+        MaxWidth="1360"
+        HorizontalAlignment="Stretch"
+        SizeChanged="PageRootGrid_SizeChanged">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0" ColumnSpacing="12" RowSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <StackPanel
+                x:Name="HeaderTitlePanel"
+                Grid.Row="0"
+                Grid.Column="0"
+                Spacing="2"
+                VerticalAlignment="Center">
+                <TextBlock
+                    Text="Live Monitor"
+                    Style="{StaticResource TitleLargeTextBlockStyle}"
+                    FontWeight="SemiBold" />
+                <TextBlock
+                    x:Name="LiveStatsSummary"
+                    Text="Sampling pslist..."
+                    FontSize="13"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    TextWrapping="NoWrap"
+                    MaxLines="1"
+                    TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+
+            <WrapPanel
+                x:Name="HeaderControlsWrap"
+                Grid.Row="0"
+                Grid.Column="1"
+                ItemSpacing="8"
+                LineSpacing="6"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Center">
+                <StackPanel
+                    x:Name="TelemetryHeaderActions"
+                    Orientation="Horizontal"
+                    Spacing="6"
+                    VerticalAlignment="Center">
+                    <Button
+                        x:Name="PauseToggleButton"
+                        Click="PauseToggleButton_Click"
+                        Padding="10,5"
+                        AutomationProperties.Name="Pause">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon x:Name="PauseToggleIcon" Glyph="&#xE769;" FontSize="12" />
+                            <TextBlock x:Name="PauseToggleLabel" Text="Pause" FontSize="12.5" />
+                        </StackPanel>
+                    </Button>
+                    <Button
+                        x:Name="LaunchGuiToolButton"
+                        Click="LaunchGuiToolButton_Click"
+                        Padding="10,5"
+                        AutomationProperties.Name="Process Explorer">
+                        <TextBlock x:Name="LaunchGuiToolLabel" Text="Process Explorer" FontSize="12.5" />
+                    </Button>
+                </StackPanel>
+
+                <controls:Segmented
+                    x:Name="ModeSegmented"
+                    AutomationProperties.Name="Live Monitor section"
+                    SelectionChanged="ModeSegmented_SelectionChanged">
+                    <controls:SegmentedItem Content="Processes" Tag="processes" />
+                    <controls:SegmentedItem Content="Connections" Tag="connections" />
+                    <controls:SegmentedItem Content="Scratchpad" Tag="scratchpad" />
+                </controls:Segmented>
+            </WrapPanel>
+        </Grid>
+
+        <InfoBar
+            x:Name="MissingToolBanner"
+            Grid.Row="1"
+            IsOpen="False"
+            IsClosable="False"
+            Severity="Warning"
+            Title="Sysinternals CLI required" />
+
+        <Grid x:Name="ProcessesView" Grid.Row="2" RowSpacing="14">
+            <Grid.RowDefinitions>
+                <RowDefinition x:Name="ChartsRowDefinition" Height="232" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Grid x:Name="ChartsGrid" Grid.Row="0" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.35*" />
+                    <ColumnDefinition Width="0.95*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Style="{StaticResource HubCardStyle}" Padding="16,12">
+                    <Grid RowSpacing="8">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0" ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="CPU &amp; Private memory" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock
+                                x:Name="CpuMemReadout"
+                                Grid.Column="1"
+                                HorizontalAlignment="Right"
+                                FontSize="12"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                TextTrimming="CharacterEllipsis"
+                                MaxLines="1"
+                                VerticalAlignment="Center" />
+                        </Grid>
+
+                        <Grid Grid.Row="1" ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="30" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <Grid Grid.Column="0">
+                                <TextBlock Text="100" FontSize="10.5" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-5,0,0" />
+                                <TextBlock Text="50" FontSize="10.5" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                <TextBlock Text="0" FontSize="10.5" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,-4" />
+                            </Grid>
+
+                            <Grid Grid.Column="1">
+                                <Canvas
+                                    x:Name="TelemetryPlotCanvas"
+                                    Background="Transparent"
+                                    SizeChanged="TelemetryPlotCanvas_SizeChanged">
+                                    <Line x:Name="GridLine100" StrokeThickness="1" />
+                                    <Line x:Name="GridLine75" StrokeThickness="1" />
+                                    <Line x:Name="GridLine50" StrokeThickness="1" />
+                                    <Line x:Name="GridLine25" StrokeThickness="1" />
+                                    <Line x:Name="GridLine0" StrokeThickness="1" />
+
+                                    <Polygon x:Name="CpuAreaPolygon" />
+                                    <Polyline
+                                        x:Name="CpuLinePolyline"
+                                        StrokeThickness="2"
+                                        StrokeLineJoin="Round"
+                                        StrokeStartLineCap="Round"
+                                        StrokeEndLineCap="Round" />
+                                    <Polyline
+                                        x:Name="PrivateMemPolyline"
+                                        StrokeThickness="2"
+                                        StrokeLineJoin="Round"
+                                        StrokeStartLineCap="Round"
+                                        StrokeEndLineCap="Round"
+                                        Visibility="Collapsed" />
+
+                                    <Ellipse x:Name="CpuEndDot" Width="7" Height="7" Visibility="Collapsed" />
+                                    <Ellipse x:Name="PrivateMemEndDot" Width="7" Height="7" Visibility="Collapsed" />
+                                </Canvas>
+
+                                <TextBlock
+                                    x:Name="TelemetryChartEmptyText"
+                                    Text="Sampling pslist..."
+                                    FontSize="12"
+                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" />
+                            </Grid>
+                        </Grid>
+
+                        <Grid Grid.Row="2" Margin="36,0,0,0" ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <Grid Grid.Column="0">
+                                <TextBlock x:Name="TimeAxisStartText" FontSize="10.5" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Left" />
+                                <TextBlock x:Name="TimeAxisMidText" FontSize="10.5" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" />
+                                <TextBlock x:Name="TimeAxisEndText" FontSize="10.5" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Right" />
+                            </Grid>
+
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                    <Ellipse x:Name="CpuLegendDot" Width="8" Height="8" VerticalAlignment="Center" />
+                                    <TextBlock Text="CPU %" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
+                                <StackPanel x:Name="PrivateMemLegendItem" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Visibility="Collapsed">
+                                    <Ellipse x:Name="PrivateMemLegendDot" Width="8" Height="8" VerticalAlignment="Center" />
+                                    <TextBlock Text="Private memory %" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <Border Grid.Column="1" Style="{StaticResource HubCardStyle}" Padding="16,12">
+                    <Grid RowSpacing="8">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0" ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="Top private memory (MB)" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock
+                                x:Name="TopMemoryScaleLabel"
+                                Grid.Column="1"
+                                HorizontalAlignment="Right"
+                                FontSize="11"
+                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                VerticalAlignment="Center" />
+                        </Grid>
+
+                        <Grid Grid.Row="1" VerticalAlignment="Center">
+                            <StackPanel
+                                x:Name="TopMemoryBarsPanel"
+                                Spacing="8"
+                                SizeChanged="TopMemoryBarsPanel_SizeChanged" />
+                            <TextBlock
+                                x:Name="TopMemoryEmptyText"
+                                Text="Sampling pslist..."
+                                FontSize="12"
+                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center" />
+                        </Grid>
+
+                        <Grid Grid.Row="2" Margin="114,0,74,0">
+                            <TextBlock Text="0" FontSize="10.5" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Left" />
+                            <TextBlock x:Name="TopMemoryMidAxisText" FontSize="10.5" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Center" />
+                            <TextBlock x:Name="TopMemoryMaxAxisText" FontSize="10.5" Foreground="{ThemeResource TextFillColorTertiaryBrush}" HorizontalAlignment="Right" />
+                        </Grid>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <Grid
+                x:Name="ProcessesHostGrid"
+                Grid.Row="1"
+                ColumnSpacing="0"
+                RowSpacing="0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition x:Name="InspectorDrawerColumn" Width="0" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition x:Name="InspectorBottomRow" Height="0" />
+                </Grid.RowDefinitions>
+
+                <Border Grid.Row="0" Grid.Column="0" Style="{StaticResource HubCardStyle}" Padding="16,12">
+                    <Grid RowSpacing="10">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <WrapPanel Grid.Row="0" ItemSpacing="10" LineSpacing="8" VerticalAlignment="Center">
+                            <TextBlock
+                                Text="Processes"
+                                FontSize="14"
+                                FontWeight="SemiBold"
+                                VerticalAlignment="Center" />
+
+                            <TextBox
+                                x:Name="ProcessFilterBox"
+                                Width="220"
+                                PlaceholderText="Filter by name or PID..."
+                                AutomationProperties.Name="Filter processes"
+                                TextChanged="ProcessFilterBox_TextChanged" />
+
+                            <ToggleButton
+                                x:Name="ProcessTreeToggle"
+                                Click="ProcessTreeToggle_Click"
+                                Padding="10,5"
+                                AutomationProperties.Name="Toggle process tree view"
+                                ToolTipService.ToolTip="Show parent-child process tree from pslist -t">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE8FD;" FontSize="12" />
+                                    <TextBlock Text="Tree" FontSize="12" />
+                                </StackPanel>
+                            </ToggleButton>
+
+                            <StackPanel
+                                Orientation="Horizontal"
+                                Spacing="6"
+                                VerticalAlignment="Center">
+                                <TextBlock
+                                    x:Name="SelectedProcLabel"
+                                    Text="Select a process"
+                                    FontSize="12"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    VerticalAlignment="Center"
+                                    MaxWidth="200"
+                                    TextTrimming="CharacterEllipsis"
+                                    Margin="4,0,4,0" />
+                                <Button
+                                    x:Name="InspectProcessBtn"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    IsEnabled="False"
+                                    Click="InspectProcessBtn_Click"
+                                    Padding="10,4"
+                                    AutomationProperties.Name="Inspect selected process">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE946;" FontSize="12" />
+                                        <TextBlock Text="Inspect" FontSize="12" />
+                                    </StackPanel>
+                                </Button>
+                                <Button
+                                    Click="RefreshNow_Click"
+                                    Padding="8,5"
+                                    ToolTipService.ToolTip="Refresh via pslist"
+                                    AutomationProperties.Name="Refresh processes">
+                                    <FontIcon Glyph="&#xE72C;" FontSize="12" />
+                                </Button>
+                            </StackPanel>
+                        </WrapPanel>
+
+                        <tabular:TableView
+                            x:Name="ProcessesTableView"
+                            Grid.Row="1"
+                            CanUserSortColumns="True"
+                            CanUserResizeColumns="True"
+                            GridLinesVisibility="Horizontal"
+                            HeadersVisibility="Column"
+                            Density="Compact"
+                            IsReadOnly="True"
+                            SelectionMode="Single"
+                            SelectionChanged="ProcessesTableView_SelectionChanged"
+                            DoubleTapped="ProcessesTableView_DoubleTapped"
+                            KeyDown="ProcessesTableView_KeyDown">
+                            <tabular:TableView.Columns>
+                                <tabular:TableViewTextColumn
+                                    Header="Process"
+                                    Binding="{Binding Name}"
+                                    SortMemberPath="Name"
+                                    FrozenEdge="Leading"
+                                    Width="196" />
+                                <tabular:TableViewTextColumn
+                                    Header="PID"
+                                    Binding="{Binding Pid}"
+                                    SortMemberPath="Pid"
+                                    Width="72" />
+                                <tabular:TableViewTextColumn
+                                    Header="CPU"
+                                    Binding="{Binding CpuText}"
+                                    SortMemberPath="CpuSortValue"
+                                    Width="74" />
+                                <tabular:TableViewTextColumn
+                                    Header="Private"
+                                    Binding="{Binding PrivateText}"
+                                    SortMemberPath="PrivateKb"
+                                    Width="106" />
+                                <tabular:TableViewTextColumn
+                                    Header="Working Set"
+                                    Binding="{Binding WorkingSetText}"
+                                    SortMemberPath="WorkingSetSortValue"
+                                    Width="114" />
+                                <tabular:TableViewTextColumn
+                                    Header="Threads"
+                                    Binding="{Binding Threads}"
+                                    SortMemberPath="Threads"
+                                    Width="84" />
+                                <tabular:TableViewTextColumn
+                                    Header="Handles"
+                                    Binding="{Binding Handles}"
+                                    SortMemberPath="Handles"
+                                    Width="88" />
+                                <tabular:TableViewTextColumn
+                                    Header="CPU Time"
+                                    Binding="{Binding CpuTime}"
+                                    SortMemberPath="CpuSeconds"
+                                    Width="*" />
+                                <tabular:TableViewTemplateColumn
+                                    Header="Inspect"
+                                    CanSort="False"
+                                    CanResize="False"
+                                    Width="68">
+                                    <tabular:TableViewTemplateColumn.CellTemplate>
+                                        <DataTemplate x:DataType="services:LiveProcessRow">
+                                            <Button
+                                                Style="{StaticResource SubtleButtonStyle}"
+                                                Padding="6,2"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                Tag="{x:Bind}"
+                                                ToolTipService.ToolTip="Inspect process"
+                                                AutomationProperties.Name="Inspect process"
+                                                Click="RowInspectBtn_Click">
+                                                <FontIcon Glyph="&#xE946;" FontSize="12" />
+                                            </Button>
+                                        </DataTemplate>
+                                    </tabular:TableViewTemplateColumn.CellTemplate>
+                                </tabular:TableViewTemplateColumn>
+                            </tabular:TableView.Columns>
+                        </tabular:TableView>
+                    </Grid>
+                </Border>
+
+                <localControls:ProcessInspectorPanel
+                    x:Name="ProcessInspector"
+                    Grid.Row="0"
+                    Grid.Column="1"
+                    Visibility="Collapsed"
+                    CloseRequested="ProcessInspector_CloseRequested" />
+            </Grid>
+        </Grid>
+
+        <Border
+            x:Name="ConnectionsView"
+            Grid.Row="2"
+            Visibility="Collapsed"
+            Style="{StaticResource HubCardStyle}"
+            Padding="16,12">
+            <Grid RowSpacing="8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <WrapPanel Grid.Row="0" ItemSpacing="10" LineSpacing="8" VerticalAlignment="Center">
+                    <TextBlock
+                        Text="Active endpoints"
+                        FontSize="14"
+                        FontWeight="SemiBold"
+                        VerticalAlignment="Center" />
+
+                    <TextBox
+                        x:Name="ConnectionFilterBox"
+                        Width="250"
+                        PlaceholderText="Filter process, PID, state, IP..."
+                        AutomationProperties.Name="Filter connections"
+                        TextChanged="ConnectionFilterBox_TextChanged" />
+
+                    <ToggleButton
+                        x:Name="GroupStateToggle"
+                        Click="GroupStateToggle_Click"
+                        Padding="10,5"
+                        AutomationProperties.Name="Group connections by state">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE8FD;" FontSize="12" />
+                            <TextBlock Text="Group by state" FontSize="12" />
+                        </StackPanel>
+                    </ToggleButton>
+
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <TextBlock
+                            x:Name="SelectedConnLabel"
+                            Text="Select an endpoint"
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            VerticalAlignment="Center"
+                            MaxWidth="200"
+                            TextTrimming="CharacterEllipsis"
+                            Margin="4,0,4,0" />
+                        <Button
+                            x:Name="ConnInspectBtn"
+                            Style="{StaticResource AccentButtonStyle}"
+                            IsEnabled="False"
+                            Click="ConnInspect_Click"
+                            Padding="9,4"
+                            AutomationProperties.Name="Inspect endpoint process">
+                            <TextBlock Text="Inspect" FontSize="12" />
+                        </Button>
+                        <Button x:Name="ConnHandlesBtn" IsEnabled="False" Click="ConnHandles_Click" Padding="9,4">
+                            <TextBlock Text="Handles" FontSize="12" />
+                        </Button>
+                        <Button x:Name="ConnPsListBtn" IsEnabled="False" Click="ConnPsList_Click" Padding="9,4">
+                            <TextBlock Text="PsList" FontSize="12" />
+                        </Button>
+                        <Button
+                            Click="RefreshNow_Click"
+                            Padding="8,5"
+                            ToolTipService.ToolTip="Refresh via tcpvcon"
+                            AutomationProperties.Name="Refresh connections">
+                            <FontIcon Glyph="&#xE72C;" FontSize="12" />
+                        </Button>
+                    </StackPanel>
+                </WrapPanel>
+
+                <TextBlock
+                    Grid.Row="1"
+                    Text="Note: tcpvcon does not output port numbers; identical endpoints are aggregated under Count. Use TCPView above for full port inspection."
+                    FontSize="11.5"
+                    TextWrapping="Wrap"
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+
+                <tabular:TableView
+                    x:Name="ConnectionsTableView"
+                    Grid.Row="2"
+                    CanUserSortColumns="True"
+                    CanUserResizeColumns="True"
+                    GridLinesVisibility="Horizontal"
+                    HeadersVisibility="Column"
+                    Density="Compact"
+                    IsReadOnly="True"
+                    SelectionMode="Single"
+                    SelectionChanged="ConnectionsTableView_SelectionChanged">
+                    <tabular:TableView.Columns>
+                        <tabular:TableViewTextColumn
+                            Header="Process"
+                            Binding="{Binding ProcessName}"
+                            SortMemberPath="ProcessName"
+                            FrozenEdge="Leading"
+                            Width="200" />
+                        <tabular:TableViewTextColumn
+                            Header="PID"
+                            Binding="{Binding Pid}"
+                            SortMemberPath="Pid"
+                            Width="72" />
+                        <tabular:TableViewTextColumn
+                            Header="Proto"
+                            Binding="{Binding Protocol}"
+                            SortMemberPath="Protocol"
+                            Width="74" />
+                        <tabular:TableViewTextColumn
+                            Header="State"
+                            Binding="{Binding State}"
+                            SortMemberPath="State"
+                            Width="122" />
+                        <tabular:TableViewTextColumn
+                            Header="Count"
+                            Binding="{Binding Count}"
+                            SortMemberPath="Count"
+                            Width="84" />
+                        <tabular:TableViewTextColumn
+                            Header="Local address"
+                            Binding="{Binding LocalAddress}"
+                            SortMemberPath="LocalAddress"
+                            Width="195" />
+                        <tabular:TableViewTextColumn
+                            Header="Remote address"
+                            Binding="{Binding RemoteAddress}"
+                            SortMemberPath="RemoteAddress"
+                            Width="*" />
+                    </tabular:TableView.Columns>
+                </tabular:TableView>
+            </Grid>
+        </Border>
+
+        <Border
+            x:Name="ScratchpadView"
+            Grid.Row="2"
+            Visibility="Collapsed"
+            Style="{StaticResource HubCardStyle}"
+            Padding="16,12">
+            <Grid x:Name="ScratchpadHostGrid" x:Load="False" RowSpacing="12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0" ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <InkToolbar
+                        x:Name="ScratchpadInkToolbar"
+                        Grid.Column="0" />
+
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button Click="OpenZoomIt_Click">
+                            <TextBlock Text="Launch ZoomIt" />
+                        </Button>
+                        <Button Click="ClearInk_Click">
+                            <TextBlock Text="Clear" />
+                        </Button>
+                    </StackPanel>
+                </Grid>
+
+                <Border
+                    Grid.Row="1"
+                    Background="{ThemeResource LayerOnMicaBaseAltFillColorSecondaryBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6">
+                    <InkCanvas x:Name="ScratchpadInkCanvas" />
+                </Border>
+            </Grid>
+        </Border>
+    </Grid>
+</Page>

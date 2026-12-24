@@ -1,0 +1,206 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="SysinternalsHub.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:models="using:SysinternalsHub.Models"
+    Title="SysHub">
+
+    <Grid x:Name="RootGrid">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="48" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Grid x:Name="AppTitleBar" Grid.Row="0" Background="Transparent">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition x:Name="RightPaddingColumn" Width="138" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel
+                x:Name="TitleBarBrand"
+                Grid.Column="0"
+                Orientation="Horizontal"
+                Spacing="10"
+                Margin="16,0,12,0"
+                VerticalAlignment="Center">
+                <Image
+                    x:Name="TitleBarIcon"
+                    Width="20"
+                    Height="20"
+                    VerticalAlignment="Center" />
+                <TextBlock
+                    x:Name="TitleBarText"
+                    Text="SysHub"
+                    Style="{StaticResource CaptionTextBlockStyle}"
+                    FontSize="13"
+                    FontWeight="SemiBold"
+                    VerticalAlignment="Center" />
+            </StackPanel>
+
+            <Border x:Name="DragRegionLeft" Grid.Column="1" Background="Transparent" />
+
+            <AutoSuggestBox
+                x:Name="GlobalSearchBox"
+                Grid.Column="2"
+                Width="380"
+                MaxWidth="440"
+                VerticalAlignment="Center"
+                PlaceholderText="Search tools..."
+                QueryIcon="Find"
+                TextMemberPath="DisplayName"
+                UpdateTextOnSelect="False"
+                AutomationProperties.Name="Search Sysinternals tools"
+                TextChanged="GlobalSearchBox_TextChanged"
+                QuerySubmitted="GlobalSearchBox_QuerySubmitted">
+                <AutoSuggestBox.ItemTemplate>
+                    <DataTemplate x:DataType="models:ToolInfo">
+                        <Grid ColumnSpacing="10" Padding="2,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="24" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid Grid.Column="0" Width="22" Height="22" VerticalAlignment="Center">
+                                <Image
+                                    Source="{x:Bind IconImageSource, Mode=OneWay}"
+                                    Visibility="{x:Bind CustomIconVisibility, Mode=OneWay}"
+                                    Width="20"
+                                    Height="20" />
+                                <Border
+                                    Visibility="{x:Bind FallbackIconVisibility, Mode=OneWay}"
+                                    Background="{x:Bind CliIconTileBrush}"
+                                    CornerRadius="5"
+                                    Width="22"
+                                    Height="22">
+                                    <FontIcon
+                                        Glyph="{x:Bind FallbackGlyph}"
+                                        FontSize="12"
+                                        Foreground="White" />
+                                </Border>
+                            </Grid>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="{x:Bind DisplayName}" FontWeight="SemiBold" FontSize="13" />
+                                <TextBlock
+                                    Text="{x:Bind ShortDescription}"
+                                    FontSize="11"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    TextTrimming="CharacterEllipsis"
+                                    MaxLines="1" />
+                            </StackPanel>
+                            <TextBlock
+                                Grid.Column="2"
+                                Text="{x:Bind TypeBadgeText}"
+                                FontSize="11"
+                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                VerticalAlignment="Center" />
+                        </Grid>
+                    </DataTemplate>
+                </AutoSuggestBox.ItemTemplate>
+            </AutoSuggestBox>
+
+            <Border x:Name="DragRegionRight" Grid.Column="3" Background="Transparent" />
+
+            <StackPanel
+                x:Name="HeaderActionsPanel"
+                Grid.Column="4"
+                Orientation="Horizontal"
+                Spacing="2"
+                Margin="0,0,6,0"
+                VerticalAlignment="Center">
+                <Button
+                    x:Name="ThemeToggleButton"
+                    Style="{StaticResource SubtleButtonStyle}"
+                    ToolTipService.ToolTip="Switch Dark / Light Theme"
+                    AutomationProperties.Name="Switch Dark or Light theme"
+                    Click="ThemeToggleButton_Click"
+                    Width="36"
+                    Height="32"
+                    Padding="0">
+                    <FontIcon x:Name="ThemeToggleIcon" Glyph="&#xE793;" FontSize="14" />
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <NavigationView
+            x:Name="NavView"
+            Grid.Row="1"
+            PaneDisplayMode="Auto"
+            OpenPaneLength="268"
+            IsBackButtonVisible="Visible"
+            IsBackEnabled="False"
+            IsSettingsVisible="False"
+            IsPaneToggleButtonVisible="True"
+            SelectionFollowsFocus="Disabled"
+            BackRequested="NavView_BackRequested"
+            ItemInvoked="NavView_ItemInvoked">
+
+            <NavigationView.MenuItems>
+                <NavigationViewItem Content="Home" Tag="home">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE80F;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="AllToolsNavItem" Content="All Tools" Tag="all">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE71D;" />
+                    </NavigationViewItem.Icon>
+                    <NavigationViewItem.InfoBadge>
+                        <InfoBadge x:Name="AllToolsBadge" Visibility="Collapsed" />
+                    </NavigationViewItem.InfoBadge>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Live Monitor" Tag="monitor">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE9D9;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItemSeparator x:Name="NavCategoriesSeparator" />
+            </NavigationView.MenuItems>
+
+            <NavigationView.FooterMenuItems>
+                <NavigationViewItem Content="Welcome to Sysinternals" Tag="tour">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xEA80;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Open Tools Folder" Tag="openfolder" SelectsOnInvoked="False">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8B7;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="Settings" Tag="settings">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE713;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.FooterMenuItems>
+
+            <Grid>
+                <Frame x:Name="ContentFrame" Navigated="ContentFrame_Navigated" />
+
+                <!-- Floating Toast InfoBar (opaque theme-aware backing prevents bleed-through over tables) -->
+                <Border
+                    x:Name="ToastBackdrop"
+                    Visibility="Collapsed"
+                    Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
+                    CornerRadius="4"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Bottom"
+                    Margin="24"
+                    MaxWidth="440"
+                    Canvas.ZIndex="99">
+                    <InfoBar
+                        x:Name="ToastInfoBar"
+                        IsOpen="False"
+                        IsClosable="True"
+                        Closed="ToastInfoBar_Closed" />
+                </Border>
+            </Grid>
+        </NavigationView>
+    </Grid>
+</Window>

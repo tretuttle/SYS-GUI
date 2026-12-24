@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Bundle
+      Name="SysHub x64"
+      Manufacturer="Trent Tuttle (Open Source)"
+      Version="$(var.AppVersion)"
+      UpgradeCode="C4E8A1D2-7B3F-4E91-9A2C-6F8D0E1B3A45"
+      IconSourceFile="Assets\AppIcon.ico"
+      AboutUrl="https://github.com/tretuttle/SysHub"
+      HelpUrl="https://github.com/tretuttle/SysHub/issues"
+      Copyright="Copyright (c) 2026 Trent Tuttle (MIT License). Microsoft Sysinternals is property of Microsoft Corporation.">
+
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication
+          Theme="hyperlinkLargeLicense"
+          ThemeFile="Theme\SysHubTheme.xml"
+          LocalizationFile="Theme\SysHubTheme.wxl"
+          LogoFile="Assets\Logo.png"
+          LicenseUrl="https://github.com/tretuttle/SysHub/blob/main/DISCLAIMER.md"
+          LaunchTarget="[InstallFolder]\SysHub.exe"
+          ShowVersion="yes" />
+    </BootstrapperApplication>
+
+    <!-- User-overridable Burn variables bound directly to checkboxes & Options page -->
+    <Variable Name="InstallFolder" Type="formatted" Value="[ProgramFiles64Folder]SysHub" Persisted="yes" bal:Overridable="yes" />
+    <Variable Name="InstallSysinternalsCheckbox" Type="numeric" Value="1" bal:Overridable="yes" />
+    <Variable Name="CreateDesktopShortcutCheckbox" Type="numeric" Value="0" bal:Overridable="yes" />
+
+    <!-- Recover previous custom install directory from HKLM on major upgrades -->
+    <util:RegistrySearch
+        Id="PreviousInstallFolder"
+        Variable="InstallFolder"
+        Root="HKLM"
+        Key="Software\SysHub"
+        Value="InstallFolder"
+        Result="value"
+        Bitness="always64" />
+
+    <Chain>
+      <!-- 1. Install SysHub MSI (shows 'Processing: SysHub MSI' just like PowerToys Setup!) -->
+      <MsiPackage
+          Id="SysHubMsi"
+          DisplayName="SysHub MSI"
+          SourceFile="$(var.MsiPath)"
+          Vital="yes"
+          Compressed="yes"
+          ForcePerMachine="yes">
+        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]" />
+        <MsiProperty Name="CREATE_DESKTOP_SHORTCUT" Value="[CreateDesktopShortcutCheckbox]" />
+      </MsiPackage>
+
+      <!-- 2. Optional user-context WinGet / Microsoft Store acquisition via native Rust SysHub.exe acquire -->
+      <!-- Permanent="yes" ensures uninstalling SysHub NEVER removes Microsoft's Sysinternals Suite. -->
+      <!-- Vital="no" ensures SysHub installs cleanly even if offline (in-app onboarding handles retry). -->
+      <ExePackage
+          Id="AcquireSysinternals"
+          DisplayName="Official Microsoft Sysinternals Suite (WinGet / Store)"
+          SourceFile="$(var.RunnerExePath)"
+          InstallArguments="acquire"
+          InstallCondition="InstallSysinternalsCheckbox = 1"
+          DetectCondition="0"
+          PerMachine="no"
+          Permanent="yes"
+          Vital="no"
+          Compressed="yes" />
+    </Chain>
+  </Bundle>
+</Wix>

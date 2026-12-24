@@ -1,0 +1,392 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="SysinternalsHub.Views.ToolDetailPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls"
+    NavigationCacheMode="Disabled">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <Grid Padding="32,20,32,40" MaxWidth="1120" HorizontalAlignment="Stretch">
+
+            <Border
+                x:Name="MissingToolPanel"
+                Visibility="Collapsed"
+                Style="{StaticResource HubCardStyle}"
+                Padding="32,40"
+                VerticalAlignment="Top">
+                <StackPanel HorizontalAlignment="Center" Spacing="10">
+                    <FontIcon
+                        Glyph="&#xE7BA;"
+                        FontSize="30"
+                        Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                        HorizontalAlignment="Center" />
+                    <TextBlock
+                        Text="Utility not found"
+                        FontSize="18"
+                        FontWeight="SemiBold"
+                        HorizontalAlignment="Center" />
+                    <TextBlock
+                        x:Name="MissingToolMessage"
+                        Text="This Sysinternals utility is not currently available in the active tools directory."
+                        FontSize="13"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        TextWrapping="Wrap"
+                        TextAlignment="Center"
+                        MaxWidth="440" />
+                    <Button
+                        Content="Back to All Tools"
+                        Style="{StaticResource AccentButtonStyle}"
+                        HorizontalAlignment="Center"
+                        Margin="0,8,0,0"
+                        Click="BackToAllToolsButton_Click" />
+                </StackPanel>
+            </Border>
+
+            <StackPanel x:Name="MainStack" Spacing="18" HorizontalAlignment="Stretch">
+
+                <BreadcrumbBar x:Name="ToolBreadcrumb" ItemClicked="ToolBreadcrumb_ItemClicked" />
+
+                <TextBlock
+                    x:Name="ToolTitleText"
+                    Text=""
+                    Style="{StaticResource TitleLargeTextBlockStyle}"
+                    FontWeight="SemiBold" />
+
+                <Border
+                    x:Name="HeroBanner"
+                    Style="{StaticResource HubCardStyle}"
+                    Padding="20">
+                    <Grid ColumnSpacing="22">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="156" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border
+                            x:Name="HeroVisualBox"
+                            Grid.Column="0"
+                            Height="104"
+                            CornerRadius="8"
+                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1">
+                            <Grid>
+                                <Image
+                                    x:Name="HeroIconImage"
+                                    Width="64"
+                                    Height="64"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" />
+                                <Border
+                                    x:Name="HeroCliBadge"
+                                    Width="62"
+                                    Height="62"
+                                    CornerRadius="12"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Visibility="Collapsed">
+                                    <FontIcon
+                                        x:Name="HeroFallbackGlyph"
+                                        FontSize="30"
+                                        Foreground="White"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center" />
+                                </Border>
+                            </Grid>
+                        </Border>
+
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="10">
+                            <TextBlock
+                                x:Name="LongDescriptionText"
+                                TextWrapping="Wrap"
+                                FontSize="14"
+                                LineHeight="21" />
+
+                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                <HyperlinkButton
+                                    x:Name="DocsLinkButton"
+                                    Padding="0"
+                                    AutomationProperties.Name="Learn more on Microsoft Learn"
+                                    Click="DocsLinkButton_Click">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <TextBlock x:Name="DocsLinkText" Text="Learn more on Microsoft Learn" />
+                                        <FontIcon Glyph="&#xE8A7;" FontSize="11" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </HyperlinkButton>
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <InfoBar
+                    x:Name="SpecialInfoBar"
+                    IsOpen="False"
+                    IsClosable="False" />
+
+                <StackPanel Spacing="6" HorizontalAlignment="Stretch">
+                    <TextBlock Text="Actions" FontSize="14" FontWeight="SemiBold" Margin="0,4,0,4" />
+
+                    <controls:SettingsCard
+                        x:Name="LaunchSettingsCard"
+                        Header="Launch">
+                        <controls:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE768;" />
+                        </controls:SettingsCard.HeaderIcon>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button
+                                x:Name="PrimaryLaunchButton"
+                                Style="{StaticResource AccentButtonStyle}"
+                                AutomationProperties.Name="Launch"
+                                Click="PrimaryLaunchButton_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE768;" FontSize="13" />
+                                    <TextBlock x:Name="PrimaryLaunchText" Text="Launch" />
+                                </StackPanel>
+                            </Button>
+                            <Button
+                                x:Name="AdminLaunchButton"
+                                AutomationProperties.Name="Run as Administrator"
+                                Click="AdminLaunchButton_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xEA18;" FontSize="13" />
+                                    <TextBlock Text="Run as Administrator" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </controls:SettingsCard>
+
+                    <controls:SettingsCard
+                        Header="Pin to Quick Access">
+                        <controls:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE718;" />
+                        </controls:SettingsCard.HeaderIcon>
+                        <ToggleSwitch
+                            x:Name="PinToggleSwitch"
+                            OnContent="Pinned"
+                            OffContent="Unpinned"
+                            AutomationProperties.Name="Pin to Quick Access"
+                            Toggled="PinToggleSwitch_Toggled" />
+                    </controls:SettingsCard>
+
+                    <Expander
+                        x:Name="CliRunnerExpander"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Stretch"
+                        IsExpanded="True"
+                        Padding="18,16">
+                        <Expander.Header>
+                            <Grid Padding="0,10" ColumnSpacing="14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon Grid.Column="0" Glyph="&#xE756;" FontSize="18" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="Command line" FontSize="14" VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <Button
+                                        x:Name="OpenTerminalButton"
+                                        AutomationProperties.Name="Open in Windows Terminal"
+                                        Click="OpenTerminalButton_Click">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon Glyph="&#xE756;" FontSize="13" />
+                                            <TextBlock x:Name="OpenTerminalLabel" Text="Windows Terminal" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button
+                                        x:Name="OpenTerminalAdminButton"
+                                        ToolTipService.ToolTip="Open elevated in Windows Terminal"
+                                        AutomationProperties.Name="Open elevated in Windows Terminal"
+                                        Click="OpenTerminalAdminButton_Click">
+                                        <FontIcon Glyph="&#xEA18;" FontSize="13" />
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+                        </Expander.Header>
+                        <Expander.Content>
+                            <StackPanel Spacing="14" HorizontalAlignment="Stretch">
+
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <Border
+                                        Grid.Column="0"
+                                        Style="{StaticResource KeycapBadgeStyle}"
+                                        Padding="10,6">
+                                        <TextBlock
+                                            x:Name="CommandExePrefix"
+                                            Text=""
+                                            FontFamily="Cascadia Mono, Consolas"
+                                            FontSize="12.5"
+                                            FontWeight="SemiBold" />
+                                    </Border>
+
+                                    <TextBox
+                                        x:Name="ArgumentsTextBox"
+                                        Grid.Column="1"
+                                        FontFamily="Cascadia Mono, Consolas"
+                                        PlaceholderText="Optional arguments (e.g. -? or -nobanner)..."
+                                        AutomationProperties.Name="Command line arguments"
+                                        KeyDown="ArgumentsTextBox_KeyDown" />
+
+                                    <Button
+                                        x:Name="RunInlineButton"
+                                        Grid.Column="2"
+                                        Style="{StaticResource AccentButtonStyle}"
+                                        AutomationProperties.Name="Run Inline"
+                                        Click="RunInlineButton_Click">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon Glyph="&#xE768;" FontSize="12" />
+                                            <TextBlock Text="Run Inline" />
+                                        </StackPanel>
+                                    </Button>
+
+                                    <Button
+                                        x:Name="StopInlineButton"
+                                        Grid.Column="3"
+                                        Visibility="Collapsed"
+                                        AutomationProperties.Name="Stop"
+                                        Click="StopInlineButton_Click">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon Glyph="&#xE71A;" FontSize="12" />
+                                            <TextBlock Text="Stop" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+
+                                <StackPanel x:Name="PresetsSection" Spacing="6" Visibility="Collapsed">
+                                    <TextBlock
+                                        Text="Quick presets"
+                                        FontSize="12"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <WrapPanel x:Name="PresetsWrapPanel" ItemSpacing="8" LineSpacing="8" />
+                                </StackPanel>
+
+                                <Border
+                                    x:Name="ConsoleOutputBorder"
+                                    Background="{ThemeResource LayerOnMicaBaseAltFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="12">
+                                    <Grid RowSpacing="8">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="*" />
+                                        </Grid.RowDefinitions>
+
+                                        <Grid Grid.Row="0">
+                                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                <FontIcon Glyph="&#xE756;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <TextBlock
+                                                    x:Name="ConsoleStatusText"
+                                                    Text="Ready"
+                                                    FontSize="11.5"
+                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <ProgressRing
+                                                    x:Name="ConsoleProgressRing"
+                                                    IsActive="False"
+                                                    Visibility="Collapsed"
+                                                    Width="14"
+                                                    Height="14" />
+                                            </StackPanel>
+
+                                            <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
+                                                <Button
+                                                    Style="{StaticResource SubtleButtonStyle}"
+                                                    Padding="8,3"
+                                                    FontSize="11.5"
+                                                    Click="CopyOutputButton_Click">
+                                                    <TextBlock Text="Copy" />
+                                                </Button>
+                                                <Button
+                                                    Style="{StaticResource SubtleButtonStyle}"
+                                                    Padding="8,3"
+                                                    FontSize="11.5"
+                                                    Click="ClearOutputButton_Click">
+                                                    <TextBlock Text="Clear" />
+                                                </Button>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <ScrollViewer
+                                            x:Name="ConsoleScrollViewer"
+                                            Grid.Row="1"
+                                            MaxHeight="280"
+                                            MinHeight="96"
+                                            VerticalScrollBarVisibility="Auto"
+                                            HorizontalScrollBarVisibility="Auto">
+                                            <TextBlock
+                                                x:Name="ConsoleOutputText"
+                                                FontFamily="Cascadia Mono, Consolas"
+                                                FontSize="12"
+                                                Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                IsTextSelectionEnabled="True"
+                                                TextWrapping="NoWrap"
+                                                Text="" />
+                                        </ScrollViewer>
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+                        </Expander.Content>
+                    </Expander>
+
+                    <controls:SettingsCard
+                        Header="Usage">
+                        <controls:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE946;" />
+                        </controls:SettingsCard.HeaderIcon>
+                        <TextBlock
+                            x:Name="HowToUseText"
+                            MaxWidth="520"
+                            TextWrapping="Wrap"
+                            FontSize="12.5"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </controls:SettingsCard>
+
+                    <controls:SettingsExpander
+                        Header="Binary details"
+                        IsExpanded="False">
+                        <controls:SettingsExpander.HeaderIcon>
+                            <FontIcon Glyph="&#xE7B8;" />
+                        </controls:SettingsExpander.HeaderIcon>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="Show in Explorer" Click="OpenInExplorer_Click" />
+                            <Button Content="Copy Path" Click="CopyPath_Click" />
+                        </StackPanel>
+                        <controls:SettingsExpander.Items>
+                            <controls:SettingsCard Header="Executable path">
+                                <TextBlock
+                                    x:Name="FullPathText"
+                                    FontFamily="Cascadia Mono, Consolas"
+                                    FontSize="12"
+                                    IsTextSelectionEnabled="True"
+                                    TextWrapping="Wrap"
+                                    MaxWidth="560" />
+                            </controls:SettingsCard>
+                            <controls:SettingsCard Header="App Execution Alias (PATH command)">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Border Style="{StaticResource KeycapBadgeStyle}">
+                                        <TextBlock x:Name="AliasText" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+                                    </Border>
+                                    <Button Content="Copy" Click="CopyAlias_Click" />
+                                </StackPanel>
+                            </controls:SettingsCard>
+                            <controls:SettingsCard Header="File version &amp; size">
+                                <TextBlock x:Name="VersionSizeText" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </controls:SettingsCard>
+                        </controls:SettingsExpander.Items>
+                    </controls:SettingsExpander>
+                </StackPanel>
+            </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</Page>

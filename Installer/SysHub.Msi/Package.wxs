@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package
+      Name="SysHub"
+      Manufacturer="Trent Tuttle"
+      Version="$(var.AppVersion)"
+      UpgradeCode="D7A9C4E1-4F2B-4B83-A1C6-8E2D5F9B7C14"
+      Scope="perMachine"
+      InstallerVersion="500"
+      Compressed="yes">
+
+    <SummaryInformation
+        Description="Native Rust runner and WinUI 3 launcher for Microsoft Sysinternals Suite. Independent open-source project, not affiliated with Microsoft Corporation."
+        Manufacturer="Trent Tuttle" />
+
+    <MajorUpgrade
+        DowngradeErrorMessage="A newer version of SysHub is already installed."
+        AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Cleanly shut down tray-resident Runner and thin UI during upgrades and uninstalls without reboot prompts -->
+    <util:CloseApplication
+        Id="CloseSysHubRunner"
+        Target="SysHub.exe"
+        EndSessionMessage="yes"
+        CloseMessage="yes"
+        TerminateProcess="1"
+        Timeout="5"
+        RebootPrompt="no" />
+    <util:CloseApplication
+        Id="CloseSysHubUi"
+        Target="SysHub.UI.exe"
+        CloseMessage="yes"
+        TerminateProcess="1"
+        Timeout="5"
+        RebootPrompt="no" />
+
+    <!-- Close running SysHub processes before InstallValidate checks locked files -->
+    <InstallExecuteSequence>
+      <Custom Action="override Wix4CloseApplications_X64" Before="InstallValidate" Condition="VersionNT &gt; 400" />
+    </InstallExecuteSequence>
+
+    <!-- Add/Remove Programs (Settings -> Apps) metadata -->
+    <Icon Id="SysHubIcon.ico" SourceFile="$(sys.SOURCEFILEDIR)..\..\Assets\AppIcon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="SysHubIcon.ico" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/tretuttle/SysHub/issues" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/tretuttle/SysHub" />
+    <Property Id="ARPCOMMENTS" Value="Unofficial open-source community launcher for Microsoft Sysinternals Suite. Microsoft and Sysinternals are trademarks of Microsoft Corporation." />
+
+    <!-- Optional shortcut properties controllable via Burn or msiexec CLI -->
+    <Property Id="CREATE_DESKTOP_SHORTCUT" Value="0" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="SysHub" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="SysHub" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <!-- Harvest all published files (SysHub.exe Rust Runner + SysHub.UI.exe WinUI 3 frontend + assets + notices) -->
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.PublishDir)**" />
+    </ComponentGroup>
+
+    <!-- Persist chosen INSTALLFOLDER in HKLM so Burn upgrades recover custom install paths -->
+    <ComponentGroup Id="AppRegistry" Directory="INSTALLFOLDER">
+      <Component Id="InstallFolderRegistryComponent" Guid="C7D3E4F5-6A7B-48C9-9123-456789ABCDEF">
+        <RegistryValue
+            Root="HKLM"
+            Key="Software\SysHub"
+            Name="InstallFolder"
+            Type="string"
+            Value="[INSTALLFOLDER]"
+            KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Start Menu & Optional Desktop Shortcuts targeting the Rust Runner (SysHub.exe) -->
+    <ComponentGroup Id="AppShortcuts">
+      <Component Id="StartMenuShortcutComponent" Directory="ApplicationProgramsFolder" Guid="A9F1D2C3-4B5E-46F7-8901-23456789ABCD">
+        <Shortcut
+            Id="StartMenuShortcut"
+            Name="SysHub"
+            Description="Unofficial Launcher for Microsoft Sysinternals Suite"
+            Target="[INSTALLFOLDER]SysHub.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="SysHubIcon.ico" />
+        <RemoveFolder Id="RemoveStartMenuFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\SysHub" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="DesktopShortcutComponent" Directory="DesktopFolder" Guid="B8E2C3D4-5F6A-47B8-9012-3456789ABCDE" Condition="CREATE_DESKTOP_SHORTCUT = 1">
+        <Shortcut
+            Id="DesktopShortcut"
+            Name="SysHub"
+            Description="Unofficial Launcher for Microsoft Sysinternals Suite"
+            Target="[INSTALLFOLDER]SysHub.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="SysHubIcon.ico" />
+        <RegistryValue Root="HKCU" Key="Software\SysHub" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="SysHub Application" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="AppRegistry" />
+      <ComponentGroupRef Id="AppShortcuts" />
+    </Feature>
+  </Package>
+</Wix>

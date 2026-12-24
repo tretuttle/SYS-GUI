@@ -1,0 +1,60 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <RootNamespace>SysinternalsHub</RootNamespace>
+    <AssemblyName>SysHub.UI</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <SelfContained Condition="'$(SelfContained)' == ''">true</SelfContained>
+    <WindowsAppSDKSelfContained Condition="'$(WindowsAppSDKSelfContained)' == ''">true</WindowsAppSDKSelfContained>
+    <NoWarn>$(NoWarn);CS8305</NoWarn>
+    <SuppressXamlWarnings>1501</SuppressXamlWarnings>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants Condition="'$(EnableHeadlessCapture)' == 'true'">$(DefineConstants);ENABLE_HEADLESS_CAPTURE</DefineConstants>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <AssemblyTitle>SysHub</AssemblyTitle>
+    <Product>SysHub</Product>
+    <Authors>Trent Tuttle</Authors>
+    <Company>Trent Tuttle</Company>
+    <Description>WinUI 3 launcher and console hub for Microsoft Sysinternals Suite.</Description>
+    <Copyright>Copyright (c) 2026 Trent Tuttle (MIT License). Microsoft Sysinternals is property of Microsoft Corporation.</Copyright>
+    <RepositoryUrl>https://github.com/tretuttle/SYS-GUI</RepositoryUrl>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Installer\**;publish\**;dist\**;native\**;docs\**;Scripts\**;.github\**;tests\**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.1-experimental" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.7.1-experimental" />
+    <!-- Override transitive Microsoft.WindowsAppSDK >= 1.6.x from CommunityToolkit.WinUI / Win2D
+         so 1.6 build targets never collide with 2.7.1-experimental, and strip unused sub-packages -->
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.1-experimental" ExcludeAssets="all" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.AI" Version="2.7.1-experimental" ExcludeAssets="all" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.ML" Version="2.7.1-experimental" ExcludeAssets="all" />
+    <PackageReference Include="Microsoft.Windows.AI.MachineLearning" Version="2.6.74-rc" ExcludeAssets="all" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Search" Version="2.7.1-experimental" ExcludeAssets="all" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Widgets" Version="2.7.1-experimental" ExcludeAssets="all" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.DWrite" Version="2.7.1-experimental" ExcludeAssets="all" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.SettingsControls" Version="8.2.250402" />
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.Segmented" Version="8.2.250402" />
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.Primitives" Version="8.2.250402" />
+    <PackageReference Include="CommunityToolkit.WinUI.Lottie" Version="8.2.250604" />
+    <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.3.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+</Project>

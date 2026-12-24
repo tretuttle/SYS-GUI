@@ -1,0 +1,425 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="SysinternalsHub.Views.AllToolsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls"
+    xmlns:tabular="using:Microsoft.UI.Xaml.Controls.Tabular"
+    xmlns:models="using:SysinternalsHub.Models"
+    NavigationCacheMode="Disabled">
+
+    <Grid Padding="32,20,32,24" RowSpacing="16" MaxWidth="1360" HorizontalAlignment="Stretch">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <TextBlock
+                x:Name="PageTitleText"
+                Grid.Column="0"
+                Text="All Tools"
+                Style="{StaticResource TitleLargeTextBlockStyle}"
+                FontWeight="SemiBold"
+                TextTrimming="CharacterEllipsis"
+                VerticalAlignment="Center" />
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <ToggleButton
+                    x:Name="GroupByCategoryToggle"
+                    Visibility="Collapsed"
+                    AutomationProperties.Name="Group by category"
+                    Checked="GroupByCategoryToggle_Changed"
+                    Unchecked="GroupByCategoryToggle_Changed"
+                    Padding="10,5">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xF168;" FontSize="12" />
+                        <TextBlock Text="Group by category" FontSize="12.5" />
+                    </StackPanel>
+                </ToggleButton>
+
+                <controls:Segmented
+                    x:Name="ViewModeSegmented"
+                    SelectionChanged="ViewModeSegmented_SelectionChanged">
+                    <controls:SegmentedItem Content="Cards" Tag="cards" />
+                    <controls:SegmentedItem Content="Table" Tag="table" />
+                </controls:Segmented>
+            </StackPanel>
+        </Grid>
+
+        <Border Grid.Row="1" Style="{StaticResource HubCardStyle}" Padding="14,12">
+            <Grid
+                x:Name="FilterBarGrid"
+                ColumnSpacing="12"
+                RowSpacing="10"
+                SizeChanged="FilterBarGrid_SizeChanged">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <controls:Segmented
+                    x:Name="TypeSegmented"
+                    Grid.Row="0"
+                    Grid.Column="0"
+                    SelectionChanged="TypeSegmented_SelectionChanged">
+                    <controls:SegmentedItem Content="All" Tag="all" />
+                    <controls:SegmentedItem Content="GUI Apps" Tag="gui" />
+                    <controls:SegmentedItem Content="CLI Tools" Tag="cli" />
+                    <controls:SegmentedItem Content="Pinned" Tag="pinned" />
+                </controls:Segmented>
+
+                <ComboBox
+                    x:Name="CategoryComboBox"
+                    Grid.Row="0"
+                    Grid.Column="1"
+                    MinWidth="170"
+                    PlaceholderText="All categories"
+                    AutomationProperties.Name="Filter by category"
+                    SelectionChanged="CategoryComboBox_SelectionChanged" />
+
+                <TextBox
+                    x:Name="FilterBox"
+                    Grid.Row="0"
+                    Grid.Column="2"
+                    MinWidth="180"
+                    PlaceholderText="Filter tools..."
+                    AutomationProperties.Name="Filter tools"
+                    TextChanged="FilterBox_TextChanged" />
+            </Grid>
+        </Border>
+
+        <Border
+            x:Name="EmptyStatePanel"
+            Grid.Row="2"
+            Visibility="Collapsed"
+            Style="{StaticResource HubCardStyle}"
+            Padding="32,40"
+            VerticalAlignment="Top">
+            <StackPanel HorizontalAlignment="Center" Spacing="10">
+                <FontIcon
+                    Glyph="&#xE721;"
+                    FontSize="28"
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                    HorizontalAlignment="Center" />
+                <TextBlock
+                    Text="No matching utilities"
+                    FontSize="16"
+                    FontWeight="SemiBold"
+                    HorizontalAlignment="Center" />
+                <TextBlock
+                    x:Name="EmptyStateSubtitle"
+                    Text="Try clearing the search query or changing the category and type filters."
+                    FontSize="13"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    TextWrapping="Wrap"
+                    TextAlignment="Center"
+                    MaxWidth="420" />
+                <Button
+                    Content="Clear filters"
+                    HorizontalAlignment="Center"
+                    Margin="0,6,0,0"
+                    Click="ClearFiltersButton_Click" />
+            </StackPanel>
+        </Border>
+
+        <ScrollViewer x:Name="CardsScrollViewer" Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <ItemsRepeater x:Name="ToolsGridRepeater" Margin="0,0,0,12">
+                <ItemsRepeater.Layout>
+                    <UniformGridLayout
+                        MinItemWidth="300"
+                        MinItemHeight="152"
+                        MinColumnSpacing="14"
+                        MinRowSpacing="14"
+                        ItemsStretch="Fill" />
+                </ItemsRepeater.Layout>
+                <ItemsRepeater.ItemTemplate>
+                    <DataTemplate x:DataType="models:ToolInfo">
+                        <Border
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="16"
+                            Tag="{x:Bind}"
+                            Loaded="ToolCard_Loaded"
+                            Tapped="ToolCard_Tapped">
+                            <Grid RowSpacing="10">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <Grid Grid.Row="0" ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="40" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <Grid Width="38" Height="38" VerticalAlignment="Center">
+                                        <Image
+                                            Source="{x:Bind IconImageSource, Mode=OneWay}"
+                                            Visibility="{x:Bind CustomIconVisibility, Mode=OneWay}"
+                                            Width="36"
+                                            Height="36" />
+                                        <Border
+                                            Visibility="{x:Bind FallbackIconVisibility, Mode=OneWay}"
+                                            Background="{x:Bind CliIconTileBrush, Mode=OneWay}"
+                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Width="36"
+                                            Height="36">
+                                            <FontIcon
+                                                Glyph="{x:Bind FallbackGlyph, Mode=OneWay}"
+                                                FontSize="17"
+                                                Foreground="White" />
+                                        </Border>
+                                    </Grid>
+
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock
+                                            Text="{x:Bind DisplayName, Mode=OneWay}"
+                                            FontSize="15"
+                                            FontWeight="SemiBold"
+                                            TextTrimming="CharacterEllipsis" />
+                                        <TextBlock
+                                            Text="{x:Bind MetadataLine, Mode=OneWay}"
+                                            FontSize="12"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+
+                                    <Button
+                                        Grid.Column="2"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        Padding="7"
+                                        VerticalAlignment="Top"
+                                        Tag="{x:Bind}"
+                                        ToolTipService.ToolTip="{x:Bind PinTooltip, Mode=OneWay}"
+                                        AutomationProperties.Name="{x:Bind PinTooltip, Mode=OneWay}"
+                                        Click="PinButton_Click">
+                                        <FontIcon Glyph="{x:Bind PinGlyph, Mode=OneWay}" FontSize="14" />
+                                    </Button>
+                                </Grid>
+
+                                <TextBlock
+                                    Grid.Row="1"
+                                    Text="{x:Bind ShortDescription, Mode=OneWay}"
+                                    FontSize="12.5"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    TextWrapping="Wrap"
+                                    TextTrimming="CharacterEllipsis"
+                                    MaxLines="2" />
+
+                                <Grid Grid.Row="2" ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <Button
+                                        Grid.Column="0"
+                                        Style="{StaticResource AccentButtonStyle}"
+                                        Padding="12,5"
+                                        FontSize="12"
+                                        Tag="{x:Bind}"
+                                        AutomationProperties.Name="{x:Bind PrimaryActionLabel, Mode=OneWay}"
+                                        Click="LaunchButton_Click">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon Glyph="&#xE768;" FontSize="11" />
+                                            <TextBlock Text="{x:Bind PrimaryActionLabel, Mode=OneWay}" />
+                                        </StackPanel>
+                                    </Button>
+
+                                    <Button
+                                        Grid.Column="1"
+                                        Padding="8,5"
+                                        Tag="{x:Bind}"
+                                        ToolTipService.ToolTip="Run as Administrator"
+                                        AutomationProperties.Name="Run as Administrator"
+                                        Click="LaunchAdminButton_Click">
+                                        <FontIcon Glyph="&#xEA18;" FontSize="12" />
+                                    </Button>
+
+                                    <Button
+                                        Grid.Column="3"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        Padding="10,5"
+                                        FontSize="12"
+                                        Tag="{x:Bind}"
+                                        AutomationProperties.Name="Open tool details"
+                                        Click="DetailsButton_Click">
+                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <TextBlock Text="Open" />
+                                            <FontIcon Glyph="&#xE76C;" FontSize="10" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsRepeater.ItemTemplate>
+            </ItemsRepeater>
+        </ScrollViewer>
+
+        <Border
+            x:Name="ToolsTableContainer"
+            Grid.Row="2"
+            Visibility="Collapsed"
+            Style="{StaticResource HubCardStyle}"
+            Padding="0">
+            <tabular:TableView
+                x:Name="ToolsTableView"
+                CanUserSortColumns="True"
+                CanUserResizeColumns="True"
+                GridLinesVisibility="Horizontal"
+                HeadersVisibility="Column"
+                Density="Standard"
+                IsReadOnly="True"
+                SelectionMode="Single"
+                DoubleTapped="ToolsTableView_DoubleTapped"
+                KeyDown="ToolsTableView_KeyDown">
+                <tabular:TableView.Columns>
+                    <tabular:TableViewTemplateColumn
+                        Header="Utility"
+                        SortMemberPath="DisplayName"
+                        FrozenEdge="Leading"
+                        Width="235">
+                        <tabular:TableViewTemplateColumn.CellTemplate>
+                            <DataTemplate x:DataType="models:ToolInfo">
+                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" Padding="4,0">
+                                    <Grid Width="22" Height="22" VerticalAlignment="Center">
+                                        <Image
+                                            Source="{x:Bind IconImageSource, Mode=OneWay}"
+                                            Visibility="{x:Bind CustomIconVisibility, Mode=OneWay}"
+                                            Width="22"
+                                            Height="22" />
+                                        <Border
+                                            Visibility="{x:Bind FallbackIconVisibility, Mode=OneWay}"
+                                            Background="{x:Bind CliIconTileBrush, Mode=OneWay}"
+                                            CornerRadius="4"
+                                            Width="22"
+                                            Height="22">
+                                            <FontIcon
+                                                Glyph="{x:Bind FallbackGlyph, Mode=OneWay}"
+                                                FontSize="11"
+                                                Foreground="White" />
+                                        </Border>
+                                    </Grid>
+                                    <TextBlock Text="{x:Bind DisplayName, Mode=OneWay}" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </tabular:TableViewTemplateColumn.CellTemplate>
+                    </tabular:TableViewTemplateColumn>
+
+                    <tabular:TableViewTextColumn
+                        Header="Category"
+                        Binding="{Binding CategoryName}"
+                        SortMemberPath="CategoryName"
+                        Width="156" />
+
+                    <tabular:TableViewTextColumn
+                        Header="Type"
+                        Binding="{Binding TypeBadgeText}"
+                        SortMemberPath="TypeBadgeText"
+                        Width="68" />
+
+                    <tabular:TableViewTextColumn
+                        Header="Executable"
+                        Binding="{Binding ExecutableName}"
+                        SortMemberPath="ExecutableName"
+                        Width="140" />
+
+                    <tabular:TableViewTextColumn
+                        Header="Version"
+                        Binding="{Binding FileVersion}"
+                        SortMemberPath="FileVersion"
+                        Width="104" />
+
+                    <tabular:TableViewTextColumn
+                        Header="Size"
+                        Binding="{Binding FileSizeText}"
+                        SortMemberPath="FileSizeBytes"
+                        Width="84" />
+
+                    <tabular:TableViewTemplateColumn
+                        Header="Pin"
+                        SortMemberPath="IsPinned"
+                        CanResize="False"
+                        Width="56">
+                        <tabular:TableViewTemplateColumn.CellTemplate>
+                            <DataTemplate x:DataType="models:ToolInfo">
+                                <Button
+                                    Style="{StaticResource SubtleButtonStyle}"
+                                    Padding="6,3"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Tag="{x:Bind}"
+                                    ToolTipService.ToolTip="{x:Bind PinTooltip, Mode=OneWay}"
+                                    AutomationProperties.Name="{x:Bind PinTooltip, Mode=OneWay}"
+                                    Click="PinButton_Click">
+                                    <FontIcon Glyph="{x:Bind PinGlyph, Mode=OneWay}" FontSize="13" />
+                                </Button>
+                            </DataTemplate>
+                        </tabular:TableViewTemplateColumn.CellTemplate>
+                    </tabular:TableViewTemplateColumn>
+
+                    <tabular:TableViewTemplateColumn
+                        Header="Actions"
+                        CanSort="False"
+                        CanResize="False"
+                        Width="152">
+                        <tabular:TableViewTemplateColumn.CellTemplate>
+                            <DataTemplate x:DataType="models:ToolInfo">
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <Button
+                                        Padding="8,3"
+                                        FontSize="11.5"
+                                        Tag="{x:Bind}"
+                                        ToolTipService.ToolTip="{x:Bind PrimaryActionLabel, Mode=OneWay}"
+                                        AutomationProperties.Name="{x:Bind PrimaryActionLabel, Mode=OneWay}"
+                                        Click="LaunchButton_Click">
+                                        <FontIcon Glyph="&#xE768;" FontSize="11" />
+                                    </Button>
+                                    <Button
+                                        Padding="8,3"
+                                        FontSize="11.5"
+                                        Tag="{x:Bind}"
+                                        ToolTipService.ToolTip="Run as Administrator"
+                                        AutomationProperties.Name="Run as Administrator"
+                                        Click="LaunchAdminButton_Click">
+                                        <FontIcon Glyph="&#xEA18;" FontSize="11" />
+                                    </Button>
+                                    <Button
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        Padding="8,3"
+                                        FontSize="11.5"
+                                        Tag="{x:Bind}"
+                                        Click="DetailsButton_Click">
+                                        <TextBlock Text="Open" />
+                                    </Button>
+                                </StackPanel>
+                            </DataTemplate>
+                        </tabular:TableViewTemplateColumn.CellTemplate>
+                    </tabular:TableViewTemplateColumn>
+                </tabular:TableView.Columns>
+            </tabular:TableView>
+        </Border>
+    </Grid>
+</Page>

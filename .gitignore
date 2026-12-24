@@ -1,0 +1,19 @@
+# Build outputs
+bin/
+obj/
+publish/
+dist/
+native/syshub-runner/target/
+*.user
+*.suo
+*.log
+
+# Visual Studio / Rider / VS Code
+.vs/
+.idea/
+*.wixpdb
+*.cab
+
+# OS artifacts
+Thumbs.db
+Desktop.ini
