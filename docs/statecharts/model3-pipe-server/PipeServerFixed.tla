@@ -1,6 +1,6 @@
 -------------------------- MODULE PipeServerFixed --------------------------
 (*
-  Formal model of the FIXED native/syshub-runner/src/pipe.rs accept_loop at HEAD 6d9a1a6.
+  Formal model of the fixed native/syshub-runner/src/pipe.rs accept_loop.
   Matches the implemented explicit PipeAcceptState enum verbatim:
     Listening | Recovering | HandingOff | ShuttingDown
 
@@ -74,7 +74,7 @@ RecoverDropFailedAndListen ==
     /\ acceptState' = "Listening"
     /\ UNCHANGED <<running, activeClientHandles, clientSawFileNotFound>>
 
-(* Recovering step 1b (pipe.rs:510-514): CreateNamedPipeW fails -> DisconnectNamedPipe and reuse open handle *)
+(* Recovering step 1b (PipeAcceptState::Recovering): CreateNamedPipeW fails -> DisconnectNamedPipe and reuse open handle *)
 RecoverReuseViaDisconnect ==
     /\ running
     /\ acceptState = "Recovering"

@@ -189,8 +189,10 @@ fn run_fake_sampler(cfg_path: &Path, args: &[String]) {
         println!(
             "Path,Verified,Date,Publisher,Company,Description,Product,Product Version,File Version,Machine Type"
         );
+        // The real tool prints the path it was asked about, and the runner takes a verdict only for that file.
+        let path = args.last().map_or(r"c:\fake\tool.exe", String::as_str);
         println!(
-            "\"c:\\fake\\tool.exe\",\"Signed\",\"5:01 PM 11/11/2026\",\"Fake Publisher\",\"Fake Corp\",\"Fake Tool\",\"Fake Suite\",\"1.0.0.0\",\"1.0.0.0\",\"64-bit\""
+            "\"{path}\",\"Signed\",\"5:01 PM 11/11/2026\",\"Fake Publisher\",\"Fake Corp\",\"Fake Tool\",\"Fake Suite\",\"1.0.0.0\",\"1.0.0.0\",\"64-bit\""
         );
         return;
     }
@@ -221,6 +223,8 @@ fn run_fake_sampler(cfg_path: &Path, args: &[String]) {
             println!("No matching handles found.");
             std::process::exit(1);
         }
+        // The real tool prints the PID it was asked about, and the runner lists only rows about that PID.
+        let pid = args.iter().skip_while(|arg| *arg != "-p").nth(1).map_or("1234", String::as_str);
         println!("Process,PID,User,Handle,Type,Share Flags,Name,Access Mask");
         for idx in 0..handle_count {
             let hval = (idx + 1) * 4;
@@ -231,7 +235,7 @@ fn run_fake_sampler(cfg_path: &Path, args: &[String]) {
                 r"\Device\ConDrv"
             };
             println!(
-                "fake_tool.exe,1234,TEST\\user,0x{hval:08X},{htype},,{name},READ_CONTROL|SYNCHRONIZE"
+                "fake_tool.exe,{pid},TEST\\user,0x{hval:08X},{htype},,{name},READ_CONTROL|SYNCHRONIZE"
             );
         }
         return;

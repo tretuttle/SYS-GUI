@@ -1,4 +1,4 @@
-export const title = "ProcessInspectorSession (Fixed Wave 6c - Absorbing Exited, sessionId, Kill Guard)";
+export const title = "ProcessInspectorSession (Fixed - Absorbing Exited, sessionId and Tab LoadId, Separate Signature, End by creation time)";
 
 export const colors = {
   closed: "tan",
@@ -28,11 +28,17 @@ export const state = (v) => {
   }
   switch (v.shellState) {
     case "Loading":
-      return "Loading (Overview and Signature)";
+      return "Loading (Overview only)";
     case "Ready":
-      return v.killInFlight
-        ? "Ready (Kill in flight)"
-        : "Ready (Lazy tabs enabled)";
+      if (v.killPhase === "Killing") {
+        return "Ready (End in flight)";
+      }
+      if (v.killPhase === "Checking") {
+        return "Ready (Checking the target after End)";
+      }
+      return v.tabSig === "Loading"
+        ? "Ready (Signature check in flight)"
+        : "Ready (Signature and lazy tabs)";
     default:
       return "Non-Ready (AccessDenied, MissingTool, or Error)";
   }
@@ -43,31 +49,47 @@ export const group = (v) => {
   if (v.shellState === "Exited") return "terminal";
   if (v.staleReplyPending) return "stale";
   if (v.shellState === "Loading") return "loading";
-  if (v.shellState === "Ready") return v.killInFlight ? "killing" : "ready";
+  if (v.shellState === "Ready") {
+    return v.killPhase !== "None" ? "killing" : "ready";
+  }
   return "terminal";
 };
 
 const VISIBLE_ARROWS = new Set([
-  "Closed->Loading (Overview and Signature)",
+  "Closed->Loading (Overview only)",
   "Closed->Unloaded (Quiesced)",
-  "Loading (Overview and Signature)->Ready (Lazy tabs enabled)",
-  "Loading (Overview and Signature)->Exited (Absorbing, kill disabled)",
-  "Loading (Overview and Signature)->Non-Ready (AccessDenied, MissingTool, or Error)",
-  "Loading (Overview and Signature)->Closed (stale reply in flight)",
-  "Loading (Overview and Signature)->Unloaded (stale reply in flight)",
-  "Loading (Overview and Signature)->Loading or Active (stale reply in flight)",
-  "Ready (Lazy tabs enabled)->Closed",
-  "Ready (Lazy tabs enabled)->Exited (Absorbing, kill disabled)",
-  "Ready (Lazy tabs enabled)->Exited (stale reply in flight)",
-  "Ready (Lazy tabs enabled)->Ready (Kill in flight)",
-  "Ready (Kill in flight)->Exited (Absorbing, kill disabled)",
-  "Ready (Kill in flight)->Non-Ready (AccessDenied, MissingTool, or Error)",
+  "Loading (Overview only)->Ready (Signature check in flight)",
+  "Loading (Overview only)->Ready (Signature and lazy tabs)",
+  "Loading (Overview only)->Exited (Absorbing, kill disabled)",
+  "Loading (Overview only)->Non-Ready (AccessDenied, MissingTool, or Error)",
+  "Loading (Overview only)->Closed (stale reply in flight)",
+  "Loading (Overview only)->Unloaded (stale reply in flight)",
+  "Loading (Overview only)->Loading or Active (stale reply in flight)",
+  "Ready (Signature check in flight)->Ready (Signature and lazy tabs)",
+  "Ready (Signature check in flight)->Ready (End in flight)",
+  "Ready (Signature check in flight)->Exited (Absorbing, kill disabled)",
+  "Ready (Signature check in flight)->Exited (stale reply in flight)",
+  "Ready (Signature check in flight)->Closed (stale reply in flight)",
+  "Ready (Signature check in flight)->Unloaded (stale reply in flight)",
+  "Ready (Signature and lazy tabs)->Closed",
+  "Ready (Signature and lazy tabs)->Exited (Absorbing, kill disabled)",
+  "Ready (Signature and lazy tabs)->Exited (stale reply in flight)",
+  "Ready (Signature and lazy tabs)->Ready (End in flight)",
+  "Ready (End in flight)->Ready (Checking the target after End)",
+  "Ready (Checking the target after End)->Ready (Signature and lazy tabs)",
+  "Ready (Checking the target after End)->Ready (Signature check in flight)",
+  "Ready (Checking the target after End)->Exited (Absorbing, kill disabled)",
+  "Ready (Checking the target after End)->Exited (stale reply in flight)",
+  "Ready (End in flight)->Exited (Absorbing, kill disabled)",
+  "Ready (End in flight)->Exited (stale reply in flight)",
+  "Ready (End in flight)->Ready (Signature and lazy tabs)",
+  "Ready (End in flight)->Ready (Signature check in flight)",
   "Exited (Absorbing, kill disabled)->Closed",
   "Non-Ready (AccessDenied, MissingTool, or Error)->Closed",
   "Unloaded (stale reply in flight)->Unloaded (Quiesced)",
   "Closed (stale reply in flight)->Closed",
   "Exited (stale reply in flight)->Exited (Absorbing, kill disabled)",
-  "Loading or Active (stale reply in flight)->Loading (Overview and Signature)",
+  "Loading or Active (stale reply in flight)->Loading (Overview only)",
 ]);
 
 export const step = (action, from, to) => {
@@ -85,29 +107,47 @@ export const step = (action, from, to) => {
         ? "inspect process"
         : "retarget process (bump sessionId)";
     case "OverviewOk":
-      return "overview and signature ok";
+      return "overview ok (Ready, start signature load)";
     case "OverviewNonReady":
       return to.shellState === "Exited"
         ? "process exited"
         : "access denied, missing tool, or error";
-    case "VisitDllsTab":
-    case "VisitHandlesTab":
-      return "lazy-load tab";
+    case "LoadOrRefreshSig":
+    case "LoadOrRefreshDlls":
+    case "LoadOrRefreshHandles":
+      return "load or refresh tab (new loadId)";
+    case "CancelSigLoad":
+    case "CancelDllsLoad":
+    case "CancelHandlesLoad":
+      return "cancel tab load (restore data or Cancelled)";
+    case "SigReplyOk":
     case "DllsReplyOk":
     case "HandlesReplyOk":
-      return "tab reply arrives";
-    case "DllsReplyExited":
-    case "HandlesReplyExited":
+      return "tab reply ok";
+    case "SigReplyFail":
+    case "DllsReplyFail":
+    case "HandlesReplyFail":
+      return "tab reply failed (session stays Ready)";
+    case "TabReplyExited":
     case "LiveRowDisappeared":
       return "target exited (live row or facet reply)";
     case "StartKill":
-      return "confirm monitor.kill [unprotected PID]";
-    case "KillCompletes":
-      return "kill succeeds";
-    case "KillFails":
-      return to.shellState === "Exited"
-        ? "kill target already exited"
-        : "kill denied, missing tool, or error";
+      return "send monitor.kill with the creation time";
+    case "KillEndsProcess":
+      return "process ended";
+    case "KillFindsTargetGone":
+      return "target already gone";
+    case "KillOutcomeUnclear":
+      return "tree incomplete or timeout";
+    case "KillCheckFindsTargetGone":
+      return "target already gone";
+    case "KillCheckLeavesReady":
+      return "target still runs or no answer (stay Ready)";
+    case "KillFailsStaysReady":
+      return "End failed (stay Ready)";
+    case "TargetExits":
+    case "PidGoesToAnotherProcess":
+      return "Windows ends the process or reuses its PID";
     case "PipeDisconnects":
       return "pipe disconnects";
     case "PipeReconnects":

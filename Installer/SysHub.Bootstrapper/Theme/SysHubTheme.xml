@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (c) .NET Foundation and contributors. All rights reserved. Licensed under the Microsoft Reciprocal License. See LICENSE.TXT file in the project root for full license information. -->
+<!-- Modified for SysHub from src/ext/Bal/stdbas/Resources/HyperlinkLargeTheme.xml in WiX Toolset v5.0.2.
+     This file stays under the Microsoft Reciprocal License, not the SysHub MIT License.
+     LICENSE.TXT in this folder is the full license text. -->
 <Theme xmlns="http://wixtoolset.org/schemas/v4/thmutil">
-  <!-- PowerToys-inspired dark-slate Burn Bootstrapper Theme -->
-  <Font Id="0" Height="-12" Weight="500" Foreground="F3F4F6" Background="202020">Segoe UI</Font>
-  <Font Id="1" Height="-24" Weight="600" Foreground="FFFFFF" Background="202020">Segoe UI</Font>
-  <Font Id="2" Height="-20" Weight="500" Foreground="9CA3AF" Background="202020">Segoe UI</Font>
-  <Font Id="3" Height="-12" Weight="400" Foreground="D1D5DB" Background="202020">Segoe UI</Font>
-  <Font Id="4" Height="-11" Weight="400" Foreground="9CA3AF" Background="202020">Segoe UI</Font>
+  <!-- System colors, because Windows draws checkbox text in its own color and ignores Foreground. -->
+  <Font Id="0" Height="-12" Weight="500" Foreground="windowtext" Background="window">Segoe UI</Font>
+  <Font Id="1" Height="-24" Weight="600" Foreground="windowtext" Background="window">Segoe UI</Font>
+  <Font Id="2" Height="-20" Weight="500" Foreground="graytext" Background="window">Segoe UI</Font>
+  <Font Id="3" Height="-12" Weight="400" Foreground="windowtext" Background="window">Segoe UI</Font>
+  <Font Id="4" Height="-12" Weight="400" Foreground="graytext" Background="window">Segoe UI</Font>
 
   <Window Width="520" Height="410" HexStyle="100a0000" FontId="0" Caption="#(loc.Caption)">
     <ImageControl X="16" Y="14" Width="64" Height="64" ImageFile="logo.png" Visible="yes" />
@@ -27,17 +31,9 @@
 
     <Page Name="Install">
       <Label X="16" Y="92" Width="-16" Height="28" FontId="2" DisablePrefix="yes">#(loc.InstallHeader)</Label>
-      <Label X="16" Y="126" Width="-16" Height="56" FontId="3" DisablePrefix="yes">
-        <Text Condition="WixStdBASuppressOptionsUI">#(loc.InstallMessage)</Text>
-        <Text Condition="NOT WixStdBASuppressOptionsUI">#(loc.InstallMessageOptions)</Text>
-      </Label>
-
-      <!-- Non-affiliation & Trademark Disclaimer -->
-      <Label X="16" Y="188" Width="-16" Height="54" FontId="4" DisablePrefix="yes">#(loc.DisclaimerText)</Label>
-
-      <!-- Optional automatic WinGet / Microsoft Store Sysinternals install checkbox -->
-      <Checkbox Name="InstallSysinternalsCheckbox" X="16" Y="248" Width="-16" Height="20" TabStop="yes" FontId="3">#(loc.InstallSysinternalsLabel)</Checkbox>
-      <Checkbox Name="CreateDesktopShortcutCheckbox" X="16" Y="272" Width="-16" Height="20" TabStop="yes" FontId="3">#(loc.CreateDesktopShortcutLabel)</Checkbox>
+      <Label X="16" Y="126" Width="-16" Height="54" FontId="3" DisablePrefix="yes">#(loc.InstallMessage)</Label>
+      <Label X="16" Y="184" Width="-16" Height="36" FontId="4" DisablePrefix="yes">#(loc.DisclaimerText)</Label>
+      <Checkbox Name="CreateDesktopShortcutCheckbox" X="16" Y="232" Width="-16" Height="20" TabStop="yes" FontId="3">#(loc.CreateDesktopShortcutLabel)</Checkbox>
 
       <Hypertext Name="EulaHyperlink" X="16" Y="-86" Width="-16" Height="20" TabStop="yes" FontId="3" HideWhenDisabled="yes">#(loc.InstallLicenseLinkText)</Hypertext>
       <Label Name="InstallVersion" X="16" Y="-56" Width="170" Height="18" FontId="4" DisablePrefix="yes" VisibleCondition="WixStdBAShowVersion">#(loc.InstallVersion)</Label>
@@ -73,7 +69,6 @@
       </Button>
     </Page>
 
-    <!-- Exact PowerToys Setup Progress screen! -->
     <Page Name="Progress">
       <Label X="16" Y="98" Width="-16" Height="32" FontId="2" DisablePrefix="yes">#(loc.ProgressHeader)</Label>
       <Label X="16" Y="142" Width="74" Height="20" FontId="3" DisablePrefix="yes">#(loc.ProgressLabel)</Label>
@@ -98,18 +93,21 @@
       <Label X="16" Y="92" Width="-16" Height="32" FontId="2" DisablePrefix="yes">
         <Text>#(loc.SuccessHeader)</Text>
         <Text Condition="WixBundleAction = 2">#(loc.SuccessLayoutHeader)</Text>
-        <Text Condition="WixBundleAction = 3">#(loc.SuccessUninstallHeader)</Text>
-        <Text Condition="WixBundleAction = 5">#(loc.SuccessInstallHeader)</Text>
-        <Text Condition="WixBundleAction = 7">#(loc.SuccessRepairHeader)</Text>
+        <Text Condition="WixBundleAction = 3">#(loc.SuccessUnsafeUninstallHeader)</Text>
+        <Text Condition="WixBundleAction = 4">#(loc.SuccessUninstallHeader)</Text>
+        <Text Condition="WixBundleAction = 5">#(loc.SuccessCacheHeader)</Text>
+        <Text Condition="WixBundleAction = 6">#(loc.SuccessInstallHeader)</Text>
+        <Text Condition="WixBundleAction = 7">#(loc.SuccessModifyHeader)</Text>
+        <Text Condition="WixBundleAction = 8">#(loc.SuccessRepairHeader)</Text>
       </Label>
       <Label X="16" Y="134" Width="-16" Height="64" FontId="3" DisablePrefix="yes">
-        <Text Condition="WixBundleAction = 5">#(loc.SuccessInstallMessage)</Text>
-        <Text Condition="WixBundleAction = 3">#(loc.SuccessUninstallMessage)</Text>
+        <Text Condition="WixBundleAction = 6">#(loc.SuccessInstallMessage)</Text>
+        <Text Condition="WixBundleAction = 3 OR WixBundleAction = 4">#(loc.SuccessUninstallMessage)</Text>
       </Label>
       <Button Name="LaunchButton" X="-106" Y="-14" Width="82" Height="26" TabStop="yes" FontId="0" HideWhenDisabled="yes">#(loc.SuccessLaunchButton)</Button>
       <Label X="-16" Y="-56" Width="400" Height="34" FontId="3" DisablePrefix="yes" VisibleCondition="WixStdBARestartRequired">
         <Text>#(loc.SuccessRestartText)</Text>
-        <Text Condition="WixBundleAction = 3">#(loc.SuccessUninstallRestartText)</Text>
+        <Text Condition="WixBundleAction = 3 OR WixBundleAction = 4">#(loc.SuccessUninstallRestartText)</Text>
       </Label>
       <Button Name="SuccessRestartButton" X="-106" Y="-14" Width="82" Height="26" TabStop="yes" FontId="0" HideWhenDisabled="yes">#(loc.SuccessRestartButton)</Button>
       <Button Name="SuccessCloseButton" X="-16" Y="-14" Width="82" Height="26" TabStop="yes" FontId="0">
@@ -122,9 +120,12 @@
       <Label X="16" Y="92" Width="-16" Height="32" FontId="2" DisablePrefix="yes">
         <Text>#(loc.FailureHeader)</Text>
         <Text Condition="WixBundleAction = 2">#(loc.FailureLayoutHeader)</Text>
-        <Text Condition="WixBundleAction = 3">#(loc.FailureUninstallHeader)</Text>
-        <Text Condition="WixBundleAction = 5">#(loc.FailureInstallHeader)</Text>
-        <Text Condition="WixBundleAction = 7">#(loc.FailureRepairHeader)</Text>
+        <Text Condition="WixBundleAction = 3">#(loc.FailureUnsafeUninstallHeader)</Text>
+        <Text Condition="WixBundleAction = 4">#(loc.FailureUninstallHeader)</Text>
+        <Text Condition="WixBundleAction = 5">#(loc.FailureCacheHeader)</Text>
+        <Text Condition="WixBundleAction = 6">#(loc.FailureInstallHeader)</Text>
+        <Text Condition="WixBundleAction = 7">#(loc.FailureModifyHeader)</Text>
+        <Text Condition="WixBundleAction = 8">#(loc.FailureRepairHeader)</Text>
       </Label>
       <Hypertext Name="FailureLogFileLink" X="16" Y="134" Width="-16" Height="42" FontId="3" TabStop="yes" HideWhenDisabled="yes">#(loc.FailureHyperlinkLogText)</Hypertext>
       <Hypertext Name="FailureMessageText" X="24" Y="180" Width="-16" Height="64" FontId="3" TabStop="yes" HideWhenDisabled="yes" />

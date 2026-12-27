@@ -1,4 +1,4 @@
-export const title = "LiveMonitor Sync (Fixed Wave 6c - M2 Post-Detach Stop and M3 LastConfirmed Rollback)";
+export const title = "LiveMonitor Sync (Fixed - Post-Detach Stop and LastConfirmed Rollback)";
 
 export const colors = {
   detached: "tan",
@@ -51,9 +51,9 @@ export const step = (action) => {
     case "DetachQuiescent":
       return "leave Live Monitor (clear cache)";
     case "DetachDuringReconciling":
-      return "leave during reconcile (arm M2 stop)";
+      return "leave during reconcile (arm post-detach stop)";
     case "ReconnectCleanupStop":
-      return "ReconnectCompleted sends M2 stop";
+      return "ReconnectCompleted sends post-detach stop";
     case "UserFirstToggle":
     case "UserSecondRapidToggle":
       return "toggle pause/section (no pre-cache)";

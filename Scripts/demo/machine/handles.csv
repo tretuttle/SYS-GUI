@@ -1,0 +1,30 @@
+Key,,HKLM\SYSTEM\ControlSet001\Control\Session Manager,READ_CONTROL|QUERY_VALUE
+Event,,,SYNCHRONIZE|MODIFY_STATE
+Directory,,\KnownDlls,READ_CONTROL|QUERY|TRAVERSE
+File,RW-,C:\Windows\System32,READ_CONTROL|SYNCHRONIZE
+Mutant,,\Sessions\1\BaseNamedObjects\SM0:304:304:WilStaging_02,READ_CONTROL|SYNCHRONIZE
+Directory,,\Sessions\1\BaseNamedObjects,READ_CONTROL|QUERY|TRAVERSE
+ALPC Port,,,READ_CONTROL|SYNCHRONIZE
+Key,,HKLM\SYSTEM\ControlSet001\Control\Nls\Sorting\Versions,QUERY_VALUE
+Key,,HKLM\SOFTWARE\Microsoft\Ole,READ_CONTROL|QUERY_VALUE
+Section,,\Sessions\1\BaseNamedObjects\C:*Windows*System32*en-US*propsys.dll.mui,READ_CONTROL|QUERY|MAP_READ
+Semaphore,,\Sessions\1\BaseNamedObjects\SM0:304:120:WilError_03_p0,READ_CONTROL|SYNCHRONIZE
+Thread,,powershell.exe({inspect}): 9012,TERMINATE|QUERY_INFORMATION
+Thread,,powershell.exe({inspect}): 9128,TERMINATE|QUERY_INFORMATION
+File,RWD,C:\Windows\Microsoft.NET\Framework64\v4.0.30319\clr.dll,READ_CONTROL|SYNCHRONIZE
+File,R-D,C:\Windows\Fonts\StaticCache.dat,READ_CONTROL|SYNCHRONIZE|READ_DATA
+Key,,HKLM\SOFTWARE\Microsoft\PowerShell\3\PowerShellEngine,QUERY_VALUE
+Key,,HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell,QUERY_VALUE|NOTIFY
+WaitCompletionPacket,,,READ_CONTROL|SYNCHRONIZE
+IoCompletion,,,READ_CONTROL|SYNCHRONIZE|MODIFY_STATE
+TpWorkerFactory,,,READ_CONTROL|SYNCHRONIZE
+IRTimer,,,READ_CONTROL|SYNCHRONIZE
+Event,,\KernelObjects\MaximumCommitCondition,SYNCHRONIZE|QUERY_STATE
+Process,,conhost.exe(12316),SYNCHRONIZE|QUERY_LIMITED_INFORMATION
+File,RW-,\Device\ConDrv,READ_CONTROL|SYNCHRONIZE
+Token,,DEMO-PC\demo:3e7,QUERY|DUPLICATE
+WindowStation,,\Sessions\1\Windows\WindowStations\WinSta0,READ_CONTROL|ENUMDESKTOPS
+Desktop,,\Default,READ_CONTROL|READOBJECTS
+EtwRegistration,,,SYNCHRONIZE
+EtwRegistration,,,SYNCHRONIZE
+Section,,,READ_CONTROL|QUERY|MAP_WRITE|MAP_READ

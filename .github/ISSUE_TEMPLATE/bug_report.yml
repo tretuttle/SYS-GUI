@@ -1,0 +1,86 @@
+name: Bug report
+description: Something in SysHub does not work.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report bugs in SysHub here. If a Sysinternals tool misbehaves when you run it without SysHub, ask Microsoft on the [Sysinternals forum](https://learn.microsoft.com/answers/tags/435/sysinternals).
+
+        Do not report a vulnerability in a public issue. [Report it privately](https://github.com/tretuttle/SYS-GUI/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: SysHub version
+      description: Settings shows the version. For a source build, give the commit.
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: How did you install SysHub?
+      options:
+        - SysHubSetup-x64.exe
+        - SysHub-x64.msi
+        - SysHub-portable-x64.zip
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and build
+      description: Run `winver` and copy the version and the OS build.
+      placeholder: Windows 11 24H2, build 26100.1234
+    validations:
+      required: true
+  - type: dropdown
+    id: sysinternals
+    attributes:
+      label: Where are the Sysinternals tools?
+      description: Settings shows the installation that SysHub found.
+      options:
+        - Microsoft Store
+        - WinGet
+        - ZIP, extracted to a folder that SysHub found
+        - ZIP, extracted to a folder that I set as the custom tools directory
+        - A folder on PATH
+        - SysHub does not find them
+        - Not installed
+    validations:
+      required: true
+  - type: dropdown
+    id: elevation
+    attributes:
+      label: Was anything elevated?
+      description: Elevated means "Run as administrator".
+      options:
+        - Nothing was elevated
+        - SysHub was elevated
+        - SysHub was not elevated, and it started the tool elevated
+        - I do not know
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Name the tool and copy the exact arguments if a tool was involved.
+      placeholder: |
+        1. Open ...
+        2. Select ...
+        3. Run ...
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and screenshots
+      description: SysHub writes errors to `runner-error.log` and `ui-error.log` in `%LOCALAPPDATA%\SysHub`. Remove user names, computer names, and IP addresses before you paste anything.

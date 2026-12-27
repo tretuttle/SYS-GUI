@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
 
@@ -143,75 +144,69 @@ fn parse_strict_i32(tok: &str) -> Option<i32> {
     tok.parse::<i32>().ok()
 }
 
+fn rows_after_header<'a>(output: &'a str, column: &str) -> impl Iterator<Item = &'a str> {
+    output
+        .lines()
+        .skip_while(move |line| {
+            let header = line.trim_start();
+            !(header.starts_with("Name") && header.contains(column))
+        })
+        .skip(1)
+}
+
+fn split_last_token(s: &str) -> Option<(&str, &str)> {
+    let trimmed = s.trim_end();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let start = trimmed
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+    Some((&trimmed[..start], &trimmed[start..]))
+}
+
 /// Parse `pslist -nobanner`:
 /// `[Name...] [Pid] [Pri] [Thd] [Hnd] [Priv] [CPU Time] [Elapsed Time]`
 pub fn parse_pslist_stats(output: &str) -> HashMap<u32, PsListStat> {
     let mut map = HashMap::with_capacity(320);
-    let mut header_seen = false;
-
-    for raw_line in output.lines() {
-        let line = raw_line.trim_end_matches('\r');
-        if line.trim().is_empty() {
-            continue;
-        }
-        if !header_seen {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("Name") && trimmed.contains("CPU Time") {
-                header_seen = true;
-            }
-            continue;
-        }
-
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        if tokens.len() < 8 {
-            continue;
-        }
-        let n = tokens.len();
-        let Some(elapsed_seconds) = parse_sysinternals_duration_secs(tokens[n - 1]) else {
-            continue;
-        };
-        let cpu_time = tokens[n - 2];
-        let Some(cpu_seconds) = parse_sysinternals_duration_secs(cpu_time) else {
-            continue;
-        };
-        let Some(private_kb) = parse_strict_u64(tokens[n - 3]) else {
-            continue;
-        };
-        let Some(handles) = parse_strict_u32(tokens[n - 4]) else {
-            continue;
-        };
-        let Some(threads) = parse_strict_u32(tokens[n - 5]) else {
-            continue;
-        };
-        let Some(priority) = parse_strict_i32(tokens[n - 6]) else {
-            continue;
-        };
-        let Some(pid) = parse_strict_u32(tokens[n - 7]) else {
-            continue;
-        };
-
-        let name = tokens[..n - 7].join(" ");
-        if name.is_empty() {
-            continue;
-        }
-
-        map.insert(
-            pid,
-            PsListStat {
-                pid,
-                name,
-                priority,
-                threads,
-                handles,
-                private_kb,
-                cpu_seconds,
-                cpu_time: cpu_time.to_string(),
-                elapsed_seconds,
-            },
-        );
+    for stat in rows_after_header(output, "CPU Time").filter_map(parse_stat_row) {
+        map.insert(stat.pid, stat);
     }
-
     map
+}
+
+fn parse_stat_row(line: &str) -> Option<PsListStat> {
+    let (rest, elapsed_tok) = split_last_token(line)?;
+    let elapsed_seconds = parse_sysinternals_duration_secs(elapsed_tok)?;
+    let (rest, cpu_time) = split_last_token(rest)?;
+    let cpu_seconds = parse_sysinternals_duration_secs(cpu_time)?;
+    let (rest, priv_tok) = split_last_token(rest)?;
+    let private_kb = parse_strict_u64(priv_tok)?;
+    let (rest, hnd_tok) = split_last_token(rest)?;
+    let handles = parse_strict_u32(hnd_tok)?;
+    let (rest, thd_tok) = split_last_token(rest)?;
+    let threads = parse_strict_u32(thd_tok)?;
+    let (rest, pri_tok) = split_last_token(rest)?;
+    let priority = parse_strict_i32(pri_tok)?;
+    let (rest, pid_tok) = split_last_token(rest)?;
+    let pid = parse_strict_u32(pid_tok)?;
+    let name = rest.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some(PsListStat {
+        pid,
+        name: name.to_owned(),
+        priority,
+        threads,
+        handles,
+        private_kb,
+        cpu_seconds,
+        cpu_time: cpu_time.to_string(),
+        elapsed_seconds,
+    })
 }
 
 /// Parse `pslist -t -nobanner` preserving exact tree traversal order, integer depth, and parent PIDs:
@@ -219,81 +214,54 @@ pub fn parse_pslist_stats(output: &str) -> HashMap<u32, PsListStat> {
 pub fn parse_pslist_tree(output: &str) -> Vec<PsListTreeRow> {
     let mut rows = Vec::with_capacity(320);
     let mut parent_stack: Vec<(u32, u32)> = Vec::with_capacity(16);
-    let mut header_seen = false;
 
-    for raw_line in output.lines() {
-        let line = raw_line.trim_end_matches('\r');
-        if line.trim().is_empty() {
-            continue;
+    for mut row in rows_after_header(output, "Priv").filter_map(parse_tree_row) {
+        while parent_stack
+            .last()
+            .is_some_and(|&(depth, _)| depth >= row.depth)
+        {
+            parent_stack.pop();
         }
-        if !header_seen {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("Name") && trimmed.contains("Priv") {
-                header_seen = true;
-            }
-            continue;
-        }
-
-        let indent = line.bytes().take_while(|&b| b == b' ').count();
-        let depth = (indent / 2) as u32;
-        let tokens: Vec<&str> = line[indent..].split_whitespace().collect();
-        if tokens.len() < 8 {
-            continue;
-        }
-        let n = tokens.len();
-
-        let Some(private_kb) = parse_strict_u64(tokens[n - 1]) else {
-            continue;
-        };
-        let Some(working_set_kb) = parse_strict_u64(tokens[n - 2]) else {
-            continue;
-        };
-        let Some(virtual_kb) = parse_strict_u64(tokens[n - 3]) else {
-            continue;
-        };
-        let Some(handles) = parse_strict_u32(tokens[n - 4]) else {
-            continue;
-        };
-        let Some(threads) = parse_strict_u32(tokens[n - 5]) else {
-            continue;
-        };
-        let Some(priority) = parse_strict_i32(tokens[n - 6]) else {
-            continue;
-        };
-        let Some(pid) = parse_strict_u32(tokens[n - 7]) else {
-            continue;
-        };
-
-        let name = tokens[..n - 7].join(" ");
-        if name.is_empty() {
-            continue;
-        }
-
-        while let Some(&(top_depth, _)) = parent_stack.last() {
-            if top_depth >= depth {
-                parent_stack.pop();
-            } else {
-                break;
-            }
-        }
-        let parent_pid = parent_stack.last().map(|&(_, ppid)| ppid);
-        parent_stack.push((depth, pid));
-
-        rows.push(PsListTreeRow {
-            pid,
-            parent_pid,
-            depth,
-            name,
-            priority,
-            threads,
-            handles,
-            virtual_kb,
-            working_set_kb,
-            private_kb,
-        });
+        row.parent_pid = parent_stack.last().map(|&(_, pid)| pid);
+        parent_stack.push((row.depth, row.pid));
+        rows.push(row);
     }
 
     rows
+}
+
+fn parse_tree_row(line: &str) -> Option<PsListTreeRow> {
+    let indent = line.bytes().take_while(|&b| b == b' ').count();
+    let (rest, priv_tok) = split_last_token(line)?;
+    let private_kb = parse_strict_u64(priv_tok)?;
+    let (rest, ws_tok) = split_last_token(rest)?;
+    let working_set_kb = parse_strict_u64(ws_tok)?;
+    let (rest, vm_tok) = split_last_token(rest)?;
+    let virtual_kb = parse_strict_u64(vm_tok)?;
+    let (rest, hnd_tok) = split_last_token(rest)?;
+    let handles = parse_strict_u32(hnd_tok)?;
+    let (rest, thd_tok) = split_last_token(rest)?;
+    let threads = parse_strict_u32(thd_tok)?;
+    let (rest, pri_tok) = split_last_token(rest)?;
+    let priority = parse_strict_i32(pri_tok)?;
+    let (rest, pid_tok) = split_last_token(rest)?;
+    let pid = parse_strict_u32(pid_tok)?;
+    let name = rest.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some(PsListTreeRow {
+        pid,
+        parent_pid: None,
+        depth: (indent / 2) as u32,
+        name: name.to_owned(),
+        priority,
+        threads,
+        handles,
+        virtual_kb,
+        working_set_kb,
+        private_kb,
+    })
 }
 
 /// Parse `tcpvcon -a -n -c -nobanner` CSV rows:
@@ -305,6 +273,7 @@ pub fn parse_pslist_tree(output: &str) -> Vec<PsListTreeRow> {
 pub fn parse_tcpvcon_csv(output: &str) -> ParsedEndpoints {
     let mut rows: Vec<EndpointRow> = Vec::with_capacity(200);
     let mut index_by_key: HashMap<String, usize> = HashMap::with_capacity(200);
+    let mut key = String::new();
     let mut total_raw_rows = 0usize;
     let mut ipv4_raw_rows = 0usize;
     let mut ipv6_raw_rows = 0usize;
@@ -318,11 +287,11 @@ pub fn parse_tcpvcon_csv(output: &str) -> ParsedEndpoints {
         let Some((proto_raw, after_proto)) = line.split_once(',') else {
             continue;
         };
-        let proto_upper = proto_raw.trim().to_ascii_uppercase();
-        let is_v6 = match proto_upper.as_str() {
-            "TCP" | "UDP" => false,
-            "TCPV6" | "UDPV6" => true,
-            _ => continue,
+        let Some(protocol) = ["TCP", "UDP", "TCPV6", "UDPV6"]
+            .into_iter()
+            .find(|name| name.eq_ignore_ascii_case(proto_raw.trim()))
+        else {
+            continue;
         };
 
         let mut rparts = after_proto.rsplitn(5, ',');
@@ -350,45 +319,42 @@ pub fn parse_tcpvcon_csv(output: &str) -> ParsedEndpoints {
         let process_name = proc_trimmed
             .strip_prefix('"')
             .and_then(|s| s.strip_suffix('"'))
-            .unwrap_or(proc_trimmed)
-            .to_string();
+            .unwrap_or(proc_trimmed);
         if process_name.is_empty() {
             continue;
         }
 
         let state_trimmed = state_raw.trim();
         let state = if state_trimmed == "*" || state_trimmed.is_empty() {
-            if proto_upper.starts_with("UDP") {
-                "UDP".to_string()
+            if protocol.starts_with("UDP") {
+                "UDP"
             } else {
-                "—".to_string()
+                "—"
             }
         } else {
-            state_trimmed.to_string()
+            state_trimmed
         };
 
-        let local_address = local_raw.trim().to_string();
-        let remote_address = remote_raw.trim().to_string();
+        let local_address = local_raw.trim();
+        let remote_address = remote_raw.trim();
         if local_address.is_empty() || remote_address.is_empty() {
             continue;
         }
 
         total_raw_rows += 1;
-        if is_v6 {
+        if protocol.ends_with("V6") {
             ipv6_raw_rows += 1;
         } else {
             ipv4_raw_rows += 1;
         }
 
-        let key = format!(
-            "{}|{}|{}|{}|{}|{}",
-            proto_upper,
-            process_name.to_ascii_lowercase(),
-            pid,
-            state,
-            local_address,
-            remote_address
+        key.clear();
+        let _ = write!(
+            key,
+            "{protocol}|{process_name}|{pid}|{state}|{local_address}|{remote_address}"
         );
+        let name_start = protocol.len() + 1;
+        key[name_start..name_start + process_name.len()].make_ascii_lowercase();
 
         if let Some(&idx) = index_by_key.get(&key) {
             rows[idx].count = rows[idx].count.saturating_add(1);
@@ -396,13 +362,13 @@ pub fn parse_tcpvcon_csv(output: &str) -> ParsedEndpoints {
             let idx = rows.len();
             index_by_key.insert(key.clone(), idx);
             rows.push(EndpointRow {
-                key,
-                protocol: proto_upper,
-                process_name,
+                key: key.clone(),
+                protocol: protocol.to_string(),
+                process_name: process_name.to_string(),
                 pid,
-                state,
-                local_address,
-                remote_address,
+                state: state.to_string(),
+                local_address: local_address.to_string(),
+                remote_address: remote_address.to_string(),
                 count: 1,
             });
         }

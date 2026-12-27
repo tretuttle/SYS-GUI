@@ -17,6 +17,18 @@ path = "src/main.rs"
 name = "fake_tool"
 path = "examples/fake_tool.rs"
 
+[[bench]]
+name = "micro_hotpath"
+harness = false
+
+[[bench]]
+name = "e2e_runner"
+harness = false
+
+[[bench]]
+name = "ui_spawn"
+harness = false
+
 [features]
 default = []
 # Opt-in CI-only feature allowing elevated integration tests to point at fake_tool.exe
@@ -34,6 +46,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
@@ -47,6 +63,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_UI_Controls",
     "Win32_UI_Shell",

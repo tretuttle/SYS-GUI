@@ -1,0 +1,249 @@
+TCP,svchost.exe,956,LISTENING,0.0.0.0,0.0.0.0
+TCP,svchost.exe,1044,LISTENING,0.0.0.0,0.0.0.0
+TCP,svchost.exe,1128,LISTENING,0.0.0.0,0.0.0.0
+TCP,svchost.exe,1192,LISTENING,0.0.0.0,0.0.0.0
+TCP,svchost.exe,1268,LISTENING,0.0.0.0,0.0.0.0
+TCP,svchost.exe,1376,LISTENING,0.0.0.0,0.0.0.0
+TCP,svchost.exe,1460,LISTENING,0.0.0.0,0.0.0.0
+TCP,System,4,LISTENING,192.0.2.24,0.0.0.0
+TCP,System,4,LISTENING,198.51.100.1,0.0.0.0
+TCP,System,4,LISTENING,0.0.0.0,0.0.0.0
+TCP,wininit.exe,300,LISTENING,0.0.0.0,0.0.0.0
+TCP,services.exe,496,LISTENING,0.0.0.0,0.0.0.0
+TCP,lsass.exe,560,LISTENING,0.0.0.0,0.0.0.0
+TCP,spoolsv.exe,2028,LISTENING,0.0.0.0,0.0.0.0
+TCP,northwind-db.exe,2756,LISTENING,127.0.0.1,0.0.0.0
+TCP,Fabrikam Editor (Preview).exe,36404,LISTENING,127.0.0.1,0.0.0.0
+TCP,fabrikam-language-server.exe,30968,LISTENING,127.0.0.1,0.0.0.0
+TCP,contoso-sync-host.exe,2336,LISTENING,127.0.0.1,0.0.0.0
+TCP,contoso-sync-host.exe,4056,LISTENING,127.0.0.1,0.0.0.0
+TCP,proseware.license.v4.exe,3396,LISTENING,127.0.0.1,0.0.0.0
+TCP,lucerne-audio.exe,3680,LISTENING,0.0.0.0,0.0.0.0
+TCP,adventure-works.exe,12444,LISTENING,127.0.0.1,0.0.0.0
+TCP,adventure-works.exe,19976,LISTENING,127.0.0.1,0.0.0.0
+TCP,adventure-works.exe,32100,LISTENING,127.0.0.1,0.0.0.0
+TCP,adventure-works.exe,13168,LISTENING,127.0.0.1,0.0.0.0
+TCP,adventure-works.exe,27468,LISTENING,127.0.0.1,0.0.0.0
+TCP,northwind-db.exe,2756,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,3092,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,3336,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,4452,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,4656,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,4808,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,5080,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,Fabrikam Editor (Preview).exe,36404,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,fabrikam-language-server.exe,30968,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,contoso-sync.exe,37816,ESTABLISHED,192.0.2.24,203.0.113.4
+TCP,contoso-sync.exe,37816,ESTABLISHED,192.0.2.24,203.0.113.5
+TCP,contoso-sync.exe,37816,ESTABLISHED,192.0.2.24,203.0.113.6
+TCP,contoso-sync.exe,37816,ESTABLISHED,192.0.2.24,203.0.113.7
+TCP,contoso-sync.exe,37816,ESTABLISHED,192.0.2.24,203.0.113.8
+TCP,SearchHost.exe,38332,ESTABLISHED,192.0.2.24,203.0.113.64
+TCP,SearchHost.exe,38332,ESTABLISHED,192.0.2.24,203.0.113.65
+TCP,SearchHost.exe,38332,ESTABLISHED,192.0.2.24,203.0.113.66
+TCP,MsMpEng.exe,2312,ESTABLISHED,192.0.2.24,203.0.113.68
+TCP,MsMpEng.exe,2312,ESTABLISHED,192.0.2.24,203.0.113.69
+TCP,wingtip-player.exe,19284,ESTABLISHED,192.0.2.24,203.0.113.71
+TCP,wingtip-player.exe,19284,ESTABLISHED,192.0.2.24,203.0.113.72
+TCP,wingtip-player.exe,19284,ESTABLISHED,192.0.2.24,203.0.113.73
+TCP,alpine-notes.exe,26916,ESTABLISHED,192.0.2.24,203.0.113.75
+TCP,alpine-notes.exe,26916,ESTABLISHED,192.0.2.24,203.0.113.76
+TCP,fabrikam_update_service.exe,2596,ESTABLISHED,192.0.2.24,203.0.113.78
+TCP,trey_metrics.exe,3724,ESTABLISHED,192.0.2.24,203.0.113.82
+TCP,trey_metrics.exe,3724,ESTABLISHED,192.0.2.24,203.0.113.83
+TCP,Litware Mail.exe,15176,ESTABLISHED,192.0.2.24,203.0.113.11
+TCP,Litware Mail.exe,15176,ESTABLISHED,192.0.2.24,203.0.113.12
+TCP,Litware Mail.exe,15176,ESTABLISHED,192.0.2.24,203.0.113.13
+TCP,Northwind Trader (x64).exe,30488,ESTABLISHED,192.0.2.24,203.0.113.16
+TCP,Northwind Trader (x64).exe,30488,ESTABLISHED,192.0.2.24,203.0.113.17
+TCP,tailspin.exe,25952,ESTABLISHED,192.0.2.24,203.0.113.20
+TCP,tailspin.exe,25952,ESTABLISHED,192.0.2.24,203.0.113.21
+TCP,tailspin.exe,25952,ESTABLISHED,192.0.2.24,203.0.113.22
+TCP,tailspin.exe,25952,ESTABLISHED,192.0.2.24,203.0.113.23
+TCP,tailspin.exe,25952,ESTABLISHED,192.0.2.24,203.0.113.24
+TCP,tailspin.exe,25952,ESTABLISHED,192.0.2.24,203.0.113.25
+TCP,tailspin.exe,25952,ESTABLISHED,192.0.2.24,203.0.113.26
+TCP,tailspin.exe,25952,ESTABLISHED,192.0.2.24,203.0.113.27
+TCP,tailspin.exe,25952,ESTABLISHED,192.0.2.24,203.0.113.28
+TCP,tailspin.exe,25952,ESTABLISHED,192.0.2.24,203.0.113.29
+TCP,tailspin.exe,25952,ESTABLISHED,192.0.2.24,203.0.113.30
+TCP,tailspin.exe,25952,ESTABLISHED,192.0.2.24,203.0.113.31
+TCP,tailspin.exe,25952,ESTABLISHED,192.0.2.24,203.0.113.32
+TCP,tailspin.exe,25952,ESTABLISHED,192.0.2.24,203.0.113.33
+TCP,svchost.exe,956,ESTABLISHED,192.0.2.24,203.0.113.40
+TCP,svchost.exe,1044,ESTABLISHED,192.0.2.24,203.0.113.40
+TCP,tailspin-vpn.exe,3992,ESTABLISHED,192.0.2.24,198.51.100.77
+TCP,tailspin.exe,25952,CLOSE_WAIT,192.0.2.24,203.0.113.41
+TCP,tailspin.exe,25952,CLOSE_WAIT,192.0.2.24,203.0.113.42
+TCP,tailspin.exe,25952,CLOSE_WAIT,192.0.2.24,203.0.113.43
+TCP,tailspin.exe,25952,CLOSE_WAIT,192.0.2.24,203.0.113.44
+TCP,Litware Mail.exe,15176,CLOSE_WAIT,192.0.2.24,203.0.113.12
+TCP,contoso-sync-host.exe,2336,CLOSE_WAIT,192.0.2.24,203.0.113.47
+TCP,contoso-sync-host.exe,4056,CLOSE_WAIT,192.0.2.24,203.0.113.47
+TCP,fabrikam_update_service.exe,2596,CLOSE_WAIT,192.0.2.24,203.0.113.79
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.50
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.51
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.52
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.53
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.54
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.55
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.56
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.57
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.58
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.60
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.61
+TCP,System,4,LISTENING,0.0.0.0,0.0.0.0
+TCP,northwind-db.exe,2756,LISTENING,127.0.0.1,0.0.0.0
+TCP,Fabrikam Editor (Preview).exe,36404,LISTENING,127.0.0.1,0.0.0.0
+TCP,adventure-works.exe,12444,LISTENING,127.0.0.1,0.0.0.0
+TCP,adventure-works.exe,19976,LISTENING,127.0.0.1,0.0.0.0
+TCP,adventure-works.exe,32100,LISTENING,127.0.0.1,0.0.0.0
+TCP,adventure-works.exe,13168,LISTENING,127.0.0.1,0.0.0.0
+TCP,adventure-works.exe,27468,LISTENING,127.0.0.1,0.0.0.0
+TCP,northwind-db.exe,2756,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,3092,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,3336,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,4452,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,4656,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,4808,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,5080,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,Fabrikam Editor (Preview).exe,36404,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,fabrikam-language-server.exe,30968,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,wingtip-player.exe,19284,ESTABLISHED,192.0.2.24,203.0.113.71
+TCP,wingtip-player.exe,19284,ESTABLISHED,192.0.2.24,203.0.113.72
+TCP,wingtip-player.exe,19284,ESTABLISHED,192.0.2.24,203.0.113.73
+TCP,trey_metrics.exe,3724,ESTABLISHED,192.0.2.24,203.0.113.82
+TCP,trey_metrics.exe,3724,ESTABLISHED,192.0.2.24,203.0.113.83
+TCP,Litware Mail.exe,15176,ESTABLISHED,192.0.2.24,203.0.113.11
+TCP,Litware Mail.exe,15176,ESTABLISHED,192.0.2.24,203.0.113.12
+TCP,Litware Mail.exe,15176,ESTABLISHED,192.0.2.24,203.0.113.13
+TCP,Litware Mail.exe,15176,CLOSE_WAIT,192.0.2.24,203.0.113.12
+TCP,fabrikam_update_service.exe,2596,CLOSE_WAIT,192.0.2.24,203.0.113.79
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.60
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.61
+TCP,System,4,LISTENING,0.0.0.0,0.0.0.0
+TCP,Fabrikam Editor (Preview).exe,36404,LISTENING,127.0.0.1,0.0.0.0
+TCP,northwind-db.exe,2756,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,Fabrikam Editor (Preview).exe,36404,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,Litware Mail.exe,15176,CLOSE_WAIT,192.0.2.24,203.0.113.12
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.60
+TCP,[System Process],0,TIME_WAIT,192.0.2.24,203.0.113.61
+TCP,Fabrikam Editor (Preview).exe,36404,LISTENING,127.0.0.1,0.0.0.0
+TCP,northwind-db.exe,2756,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,Fabrikam Editor (Preview).exe,36404,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,2756,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,Fabrikam Editor (Preview).exe,36404,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,2756,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,2756,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,northwind-db.exe,2756,ESTABLISHED,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+TCP,[System Process],0,TIME_WAIT,127.0.0.1,127.0.0.1
+UDP,svchost.exe,956,*,0.0.0.0,*
+UDP,svchost.exe,1044,*,0.0.0.0,*
+UDP,svchost.exe,1128,*,0.0.0.0,*
+UDP,svchost.exe,1192,*,0.0.0.0,*
+UDP,svchost.exe,1268,*,0.0.0.0,*
+UDP,svchost.exe,1376,*,0.0.0.0,*
+UDP,svchost.exe,1460,*,0.0.0.0,*
+UDP,svchost.exe,1548,*,0.0.0.0,*
+UDP,System,4,*,192.0.2.24,*
+UDP,System,4,*,198.51.100.1,*
+UDP,svchost.exe,956,*,192.0.2.24,*
+UDP,svchost.exe,956,*,127.0.0.1,*
+UDP,dasHost.exe,7604,*,0.0.0.0,*
+UDP,contoso-sync.exe,37816,*,0.0.0.0,*
+UDP,tailspin.exe,25952,*,0.0.0.0,*
+UDP,wingtip-player.exe,19284,*,0.0.0.0,*
+UDP,lucerne-audio.exe,3680,*,0.0.0.0,*
+UDP,lucerne-audio.exe,3680,*,192.0.2.24,*
+UDP,Litware Mail.exe,15176,*,127.0.0.1,*
+UDP,SearchHost.exe,38332,*,0.0.0.0,*
+UDP,tailspin-vpn.exe,3992,*,192.0.2.24,*
+UDP,tailspin-vpn.exe,6616,*,192.0.2.24,*
+UDP,svchost.exe,956,*,0.0.0.0,*
+UDP,svchost.exe,1044,*,0.0.0.0,*
+UDP,svchost.exe,1128,*,0.0.0.0,*
+UDP,svchost.exe,1192,*,0.0.0.0,*
+UDP,svchost.exe,1268,*,0.0.0.0,*
+UDP,svchost.exe,1376,*,0.0.0.0,*
+UDP,svchost.exe,1460,*,0.0.0.0,*
+UDP,svchost.exe,1548,*,0.0.0.0,*
+UDP,System,4,*,192.0.2.24,*
+UDP,System,4,*,198.51.100.1,*
+UDP,svchost.exe,956,*,192.0.2.24,*
+UDP,svchost.exe,956,*,127.0.0.1,*
+UDP,dasHost.exe,7604,*,0.0.0.0,*
+UDP,tailspin.exe,25952,*,0.0.0.0,*
+UDP,wingtip-player.exe,19284,*,0.0.0.0,*
+UDP,lucerne-audio.exe,3680,*,0.0.0.0,*
+UDP,svchost.exe,956,*,192.0.2.24,*
+UDP,dasHost.exe,7604,*,0.0.0.0,*
+UDP,tailspin.exe,25952,*,0.0.0.0,*
+UDP,wingtip-player.exe,19284,*,0.0.0.0,*
+UDP,dasHost.exe,7604,*,0.0.0.0,*
+UDP,tailspin.exe,25952,*,0.0.0.0,*
+UDP,tailspin.exe,25952,*,0.0.0.0,*
+UDP,tailspin.exe,25952,*,0.0.0.0,*
+UDP,tailspin.exe,25952,*,0.0.0.0,*
+UDP,tailspin.exe,25952,*,0.0.0.0,*
+TCPV6,svchost.exe,956,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,svchost.exe,1044,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,svchost.exe,1128,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,svchost.exe,1192,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,svchost.exe,1268,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,svchost.exe,1376,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,svchost.exe,1460,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,System,4,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,wininit.exe,300,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,services.exe,496,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,lsass.exe,560,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,spoolsv.exe,2028,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,northwind-db.exe,2756,LISTENING,[0:0:0:0:0:0:0:1],[0:0:0:0:0:0:0:0]
+TCPV6,northwind-db.exe,2756,ESTABLISHED,[0:0:0:0:0:0:0:1],[0:0:0:0:0:0:0:1]
+TCPV6,contoso-sync.exe,37816,ESTABLISHED,[2001:db8:0:0:0:0:0:24],[2001:db8:0:53:0:0:0:11]
+TCPV6,tailspin.exe,25952,ESTABLISHED,[2001:db8:0:0:0:0:0:24],[2001:db8:0:51:0:0:0:8]
+TCPV6,tailspin.exe,25952,ESTABLISHED,[2001:db8:0:0:0:0:0:24],[2001:db8:0:52:0:0:0:3]
+TCPV6,System,4,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+TCPV6,northwind-db.exe,2756,ESTABLISHED,[0:0:0:0:0:0:0:1],[0:0:0:0:0:0:0:1]
+TCPV6,System,4,LISTENING,[0:0:0:0:0:0:0:0],[0:0:0:0:0:0:0:0]
+UDPV6,svchost.exe,956,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,1044,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,1128,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,1192,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,1268,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,1376,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,1460,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,956,*,[0:0:0:0:0:0:0:1],*
+UDPV6,svchost.exe,956,*,[2001:db8:0:0:0:0:0:24],*
+UDPV6,dasHost.exe,7604,*,[0:0:0:0:0:0:0:0],*
+UDPV6,wingtip-player.exe,19284,*,[0:0:0:0:0:0:0:0],*
+UDPV6,tailspin.exe,25952,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,956,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,1044,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,1128,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,1192,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,1268,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,1376,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,1460,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,956,*,[0:0:0:0:0:0:0:1],*
+UDPV6,svchost.exe,956,*,[2001:db8:0:0:0:0:0:24],*
+UDPV6,dasHost.exe,7604,*,[0:0:0:0:0:0:0:0],*
+UDPV6,wingtip-player.exe,19284,*,[0:0:0:0:0:0:0:0],*
+UDPV6,tailspin.exe,25952,*,[0:0:0:0:0:0:0:0],*
+UDPV6,svchost.exe,956,*,[2001:db8:0:0:0:0:0:24],*
+UDPV6,dasHost.exe,7604,*,[0:0:0:0:0:0:0:0],*
+UDPV6,tailspin.exe,25952,*,[0:0:0:0:0:0:0:0],*
+UDPV6,dasHost.exe,7604,*,[0:0:0:0:0:0:0:0],*

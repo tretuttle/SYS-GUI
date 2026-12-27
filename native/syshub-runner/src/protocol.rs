@@ -260,6 +260,8 @@ pub struct MonitorInspectCancelRequest {
 pub struct MonitorKillRequest {
     pub pid: u32,
     #[serde(default)]
+    pub creation_time: Option<String>,
+    #[serde(default)]
     pub tree: bool,
     #[serde(default)]
     pub confirmed: bool,
@@ -302,6 +304,9 @@ pub struct InspectSignatureData {
     pub file_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine_type: Option<String>,
+    /// `true` when Windows did not confirm that the process runs the file that this is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_file_not_confirmed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,7 +366,21 @@ pub struct InspectCliCommands {
     pub dlls: String,
     pub handles: String,
     pub kill: String,
-    pub kill_tree: String,
+}
+
+/// Why Windows refuses to let SysHub inspect a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectRestriction {
+    /// PID 4, the System process. It has no user-mode image, modules, or command line.
+    Kernel,
+    /// Windows blocks module and handle inspection, even for administrators.
+    ProtectedProcess,
+    /// The runner is not elevated, so running SysHub as administrator may help. It will not if
+    /// Windows protects the target, and Windows does not always tell an unelevated runner that.
+    ElevationRequired,
+    /// The runner is already elevated, and Windows does not report the target as protected.
+    AccessDenied,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -373,8 +392,17 @@ pub struct MonitorInspectReply {
     pub generation: u32,
     pub process_state: String,
     pub is_protected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restriction: Option<InspectRestriction>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_path: Option<String>,
+    /// The path that the program's file had when the process started, such as
+    /// `\Device\HarddiskVolume3\Tools\demo.exe`. `image_path` follows a rename, and this does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_image_path: Option<String>,
+    /// Process creation time from `GetProcessTimes` in 100-ns units, serialized as a decimal string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation_time: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overview: Option<InspectOverviewData>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -414,6 +442,15 @@ fn default_edition() -> String {
 pub struct ToolLaunchedEvent {
     pub tool_id: String,
     pub display_name: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolLaunchFailedEvent {
+    pub tool_id: String,
+    pub display_name: String,
+    pub error_code: String,
     pub message: String,
 }
 

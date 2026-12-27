@@ -1,0 +1,296 @@
+[
+  {
+    "Round": 0,
+    "Side": "ui-first",
+    "UiProcess": 61.6829,
+    "Window": 1250.0844,
+    "Tools": 1535.5038
+  },
+  {
+    "Round": 0,
+    "Side": "base",
+    "UiProcess": 89.9597,
+    "Window": 735.112,
+    "Tools": 956.1382
+  },
+  {
+    "Round": 1,
+    "Side": "base",
+    "UiProcess": 90.2291,
+    "Window": 779.019,
+    "Tools": 983.9607
+  },
+  {
+    "Round": 1,
+    "Side": "ui-first",
+    "UiProcess": 53.2387,
+    "Window": 719.7101,
+    "Tools": 921.0103
+  },
+  {
+    "Round": 2,
+    "Side": "ui-first",
+    "UiProcess": 30.5572,
+    "Window": 693.6946,
+    "Tools": 905.5176
+  },
+  {
+    "Round": 2,
+    "Side": "base",
+    "UiProcess": 96.3202,
+    "Window": 742.6748,
+    "Tools": 981.6313
+  },
+  {
+    "Round": 3,
+    "Side": "base",
+    "UiProcess": 90.6744,
+    "Window": 736.0072,
+    "Tools": 940.3449
+  },
+  {
+    "Round": 3,
+    "Side": "ui-first",
+    "UiProcess": 31.9054,
+    "Window": 736.0133,
+    "Tools": 949.0825
+  },
+  {
+    "Round": 4,
+    "Side": "ui-first",
+    "UiProcess": 38.3381,
+    "Window": 757.0788,
+    "Tools": 974.2555
+  },
+  {
+    "Round": 4,
+    "Side": "base",
+    "UiProcess": 98.6873,
+    "Window": 761.3363,
+    "Tools": 986.1527
+  },
+  {
+    "Round": 5,
+    "Side": "base",
+    "UiProcess": 84.7421,
+    "Window": 736.2939,
+    "Tools": 941.9682
+  },
+  {
+    "Round": 5,
+    "Side": "ui-first",
+    "UiProcess": 34.6435,
+    "Window": 655.1455,
+    "Tools": 842.9099
+  },
+  {
+    "Round": 6,
+    "Side": "ui-first",
+    "UiProcess": 29.6458,
+    "Window": 632.4911,
+    "Tools": 847.5571
+  },
+  {
+    "Round": 6,
+    "Side": "base",
+    "UiProcess": 85.4401,
+    "Window": 691.3908,
+    "Tools": 894.5296
+  },
+  {
+    "Round": 7,
+    "Side": "base",
+    "UiProcess": 96.7111,
+    "Window": 734.4086,
+    "Tools": 936.4411
+  },
+  {
+    "Round": 7,
+    "Side": "ui-first",
+    "UiProcess": 30.841,
+    "Window": 647.1782,
+    "Tools": 839.2267
+  },
+  {
+    "Round": 8,
+    "Side": "ui-first",
+    "UiProcess": 30.509,
+    "Window": 669.1081,
+    "Tools": 877.812
+  },
+  {
+    "Round": 8,
+    "Side": "base",
+    "UiProcess": 83.931,
+    "Window": 707.4721,
+    "Tools": 897.3198
+  },
+  {
+    "Round": 9,
+    "Side": "base",
+    "UiProcess": 85.3133,
+    "Window": 706.5456,
+    "Tools": 911.2028
+  },
+  {
+    "Round": 9,
+    "Side": "ui-first",
+    "UiProcess": 30.3863,
+    "Window": 671.8531,
+    "Tools": 890.1238
+  },
+  {
+    "Round": 10,
+    "Side": "ui-first",
+    "UiProcess": 36.8101,
+    "Window": 676.4467,
+    "Tools": 879.4007
+  },
+  {
+    "Round": 10,
+    "Side": "base",
+    "UiProcess": 96.0895,
+    "Window": 739.5828,
+    "Tools": 946.4116
+  },
+  {
+    "Round": 11,
+    "Side": "base",
+    "UiProcess": 85.0915,
+    "Window": 749.9336,
+    "Tools": 949.4252
+  },
+  {
+    "Round": 11,
+    "Side": "ui-first",
+    "UiProcess": 30.2274,
+    "Window": 635.3357,
+    "Tools": 834.2451
+  },
+  {
+    "Round": 12,
+    "Side": "ui-first",
+    "UiProcess": 32.7879,
+    "Window": 637.1177,
+    "Tools": 832.0314
+  },
+  {
+    "Round": 12,
+    "Side": "base",
+    "UiProcess": 82.4248,
+    "Window": 719.0264,
+    "Tools": 913.6832
+  },
+  {
+    "Round": 13,
+    "Side": "base",
+    "UiProcess": 92.0353,
+    "Window": 700.2684,
+    "Tools": 902.5527
+  },
+  {
+    "Round": 13,
+    "Side": "ui-first",
+    "UiProcess": 31.5366,
+    "Window": 648.6228,
+    "Tools": 845.2715
+  },
+  {
+    "Round": 14,
+    "Side": "ui-first",
+    "UiProcess": 29.7336,
+    "Window": 642.2009,
+    "Tools": 833.4487
+  },
+  {
+    "Round": 14,
+    "Side": "base",
+    "UiProcess": 88.3753,
+    "Window": 693.4524,
+    "Tools": 884.9557
+  },
+  {
+    "Round": 15,
+    "Side": "base",
+    "UiProcess": 82.5344,
+    "Window": 674.3127,
+    "Tools": 878.9555
+  },
+  {
+    "Round": 15,
+    "Side": "ui-first",
+    "UiProcess": 32.5592,
+    "Window": 633.3813,
+    "Tools": 827.3028
+  },
+  {
+    "Round": 16,
+    "Side": "ui-first",
+    "UiProcess": 32.9951,
+    "Window": 638.7761,
+    "Tools": 829.6558
+  },
+  {
+    "Round": 16,
+    "Side": "base",
+    "UiProcess": 82.2418,
+    "Window": 674.7334,
+    "Tools": 883.6069
+  },
+  {
+    "Round": 17,
+    "Side": "base",
+    "UiProcess": 82.0774,
+    "Window": 675.8042,
+    "Tools": 870.6388
+  },
+  {
+    "Round": 17,
+    "Side": "ui-first",
+    "UiProcess": 30.0534,
+    "Window": 639.2854,
+    "Tools": 831.6682
+  },
+  {
+    "Round": 18,
+    "Side": "ui-first",
+    "UiProcess": 30.4382,
+    "Window": 645.3907,
+    "Tools": 833.3234
+  },
+  {
+    "Round": 18,
+    "Side": "base",
+    "UiProcess": 82.4461,
+    "Window": 665.2417,
+    "Tools": 867.1318
+  },
+  {
+    "Round": 19,
+    "Side": "base",
+    "UiProcess": 91.882,
+    "Window": 727.5665,
+    "Tools": 941.3289
+  },
+  {
+    "Round": 19,
+    "Side": "ui-first",
+    "UiProcess": 54.0791,
+    "Window": 676.4157,
+    "Tools": 889.8194
+  },
+  {
+    "Round": 20,
+    "Side": "ui-first",
+    "UiProcess": 32.1611,
+    "Window": 651.5234,
+    "Tools": 865.5953
+  },
+  {
+    "Round": 20,
+    "Side": "base",
+    "UiProcess": 86.2734,
+    "Window": 673.3902,
+    "Tools": 869.8697
+  }
+]

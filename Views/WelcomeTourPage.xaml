@@ -3,312 +3,95 @@
     x:Class="SysinternalsHub.Views.WelcomeTourPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls"
+    xmlns:views="using:SysinternalsHub.Views"
     NavigationCacheMode="Disabled">
 
-    <Grid>
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="228" />
-            <ColumnDefinition Width="*" />
-        </Grid.ColumnDefinitions>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" AutomationProperties.LandmarkType="Main">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <!-- The cap sits on the column because MaxWidth on a stretched panel centers it, and the left edge then moves with the window width. -->
+                <ColumnDefinition Width="*" MaxWidth="{StaticResource HubPageMaxWidth}" />
+            </Grid.ColumnDefinitions>
 
-        <Border
-            Grid.Column="0"
-            Background="{ThemeResource LayerFillColorDefaultBrush}"
-            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-            BorderThickness="0,0,1,0"
-            Padding="10,14">
-            <ListView
-                x:Name="TourListView"
-                SelectionMode="Single"
-                SelectionChanged="TourListView_SelectionChanged" />
-        </Border>
+            <StackPanel
+                Padding="{StaticResource HubPagePadding}"
+                Spacing="{StaticResource HubSectionSpacing}">
 
-        <Grid x:Name="TourStageGrid" Grid.Column="1">
-
-            <ScrollViewer
-                x:Name="GettingStartedView"
-                VerticalScrollBarVisibility="Auto"
-                ViewChanged="GettingStartedView_ViewChanged">
-                <Grid
-                    x:Name="WelcomeRootGrid"
-                    Background="Transparent"
-                    PointerMoved="WelcomeRootGrid_PointerMoved"
-                    PointerExited="WelcomeRootGrid_PointerExited">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-
-                    <Grid
-                        x:Name="ParallaxStage"
-                        Grid.Row="0"
-                        Height="362"
-                        HorizontalAlignment="Stretch"
-                        SizeChanged="ParallaxStage_SizeChanged">
-                        <Grid.Clip>
-                            <RectangleGeometry x:Name="StageClipRect" Rect="0,0,4000,390" />
-                        </Grid.Clip>
-
-                        <Canvas
-                            x:Name="AmbientGlowCanvas"
-                            IsHitTestVisible="False"
-                            HorizontalAlignment="Stretch"
-                            VerticalAlignment="Top"
-                            Height="362">
-                            <Ellipse x:Name="GlowLeft" Width="600" Height="340" Canvas.Top="-85" Opacity="0.34">
-                                <Ellipse.Fill>
-                                    <RadialGradientBrush>
-                                        <GradientStop Color="#EA7C35" Offset="0.0" />
-                                        <GradientStop Color="#66B45309" Offset="0.46" />
-                                        <GradientStop Color="#00EA7C35" Offset="1.0" />
-                                    </RadialGradientBrush>
-                                </Ellipse.Fill>
-                            </Ellipse>
-                            <Ellipse x:Name="GlowCenter" Width="560" Height="330" Canvas.Top="-45" Opacity="0.26">
-                                <Ellipse.Fill>
-                                    <RadialGradientBrush>
-                                        <GradientStop Color="#F59E0B" Offset="0.0" />
-                                        <GradientStop Color="#5538BDF8" Offset="0.45" />
-                                        <GradientStop Color="#0038BDF8" Offset="1.0" />
-                                    </RadialGradientBrush>
-                                </Ellipse.Fill>
-                            </Ellipse>
-                            <Ellipse x:Name="GlowRight" Width="620" Height="350" Canvas.Top="-80" Opacity="0.34">
-                                <Ellipse.Fill>
-                                    <RadialGradientBrush>
-                                        <GradientStop Color="#3B82F6" Offset="0.0" />
-                                        <GradientStop Color="#661D4ED8" Offset="0.46" />
-                                        <GradientStop Color="#003B82F6" Offset="1.0" />
-                                    </RadialGradientBrush>
-                                </Ellipse.Fill>
-                            </Ellipse>
-                            <Ellipse x:Name="GlowApex" Width="300" Height="200" Canvas.Top="142" Opacity="0.22">
-                                <Ellipse.Fill>
-                                    <RadialGradientBrush>
-                                        <GradientStop Color="#FFE5B4" Offset="0.0" />
-                                        <GradientStop Color="#4438BDF8" Offset="0.50" />
-                                        <GradientStop Color="#0038BDF8" Offset="1.0" />
-                                    </RadialGradientBrush>
-                                </Ellipse.Fill>
-                            </Ellipse>
-                        </Canvas>
-
-                        <Canvas
-                            x:Name="WarpStreaksCanvas"
-                            IsHitTestVisible="False"
-                            HorizontalAlignment="Stretch"
-                            VerticalAlignment="Top"
-                            Height="362" />
-
-                        <Canvas
-                            x:Name="MosaicCanvas"
-                            HorizontalAlignment="Stretch"
-                            VerticalAlignment="Top"
-                            Height="362">
-                            <Canvas.Projection>
-                                <PlaneProjection
-                                    x:Name="MosaicProjection"
-                                    CenterOfRotationX="0.5"
-                                    CenterOfRotationY="0.38" />
-                            </Canvas.Projection>
-                        </Canvas>
-
-                        <Ellipse
-                            x:Name="HeroHaloRing"
-                            IsHitTestVisible="False"
-                            Width="220"
-                            Height="220"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Top"
-                            Margin="0,152,0,0"
-                            StrokeThickness="1.5"
-                            Opacity="0">
-                            <Ellipse.Stroke>
-                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                    <GradientStop Color="#CCF59E0B" Offset="0.0" />
-                                    <GradientStop Color="#CC38BDF8" Offset="0.55" />
-                                    <GradientStop Color="#0038BDF8" Offset="1.0" />
-                                </LinearGradientBrush>
-                            </Ellipse.Stroke>
-                        </Ellipse>
-
-                        <Button
-                            x:Name="HeroBadge"
-                            Width="74"
-                            Height="74"
-                            CornerRadius="15"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Top"
-                            Margin="0,224,0,0"
-                            BorderThickness="1"
-                            Padding="11"
-                            HorizontalContentAlignment="Center"
-                            VerticalContentAlignment="Center"
-                            Click="HeroBadge_Click"
-                            AutomationProperties.Name="Replay intro animation"
-                            ToolTipService.ToolTip="Replay intro animation">
-                            <Image x:Name="HeroLogoImage" Width="50" Height="50" />
-                        </Button>
-
-                        <Canvas
-                            x:Name="TooltipOverlayCanvas"
-                            IsHitTestVisible="False"
-                            HorizontalAlignment="Stretch"
-                            VerticalAlignment="Top"
-                            Height="362">
-                            <Border
-                                x:Name="FloatingTileTooltip"
-                                Background="{ThemeResource SolidBackgroundFillColorTertiaryBrush}"
-                                BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
-                                BorderThickness="1"
-                                CornerRadius="6"
-                                Padding="10,4"
-                                Opacity="0">
-                                <TextBlock
-                                    x:Name="FloatingTileTooltipText"
-                                    FontSize="12"
-                                    FontWeight="SemiBold"
-                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-                            </Border>
-                        </Canvas>
-                    </Grid>
-
-                    <StackPanel
-                        x:Name="WelcomeCopyPanel"
-                        Grid.Row="1"
-                        HorizontalAlignment="Center"
-                        Spacing="10"
-                        MaxWidth="580"
-                        Margin="24,6,24,44">
-
-                        <TextBlock
-                            Text="Welcome to Sysinternals"
-                            FontSize="28"
-                            FontWeight="SemiBold"
-                            HorizontalAlignment="Center"
-                            TextAlignment="Center" />
-
-                        <TextBlock
-                            x:Name="WelcomeSubtitleText"
-                            Text="Windows diagnostic utilities from Microsoft Sysinternals, organized into one native launcher."
-                            FontSize="13.5"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            TextAlignment="Center"
-                            TextWrapping="Wrap"
-                            LineHeight="20" />
-
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12" Margin="0,14,0,0">
-                            <Button
-                                Padding="14,7"
-                                AutomationProperties.Name="Explore all tools"
-                                Click="BrowseAllTools_Click">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <FontIcon Glyph="&#xE71D;" FontSize="13" />
-                                    <TextBlock Text="Explore all tools" FontSize="13" />
-                                </StackPanel>
-                            </Button>
-                            <HyperlinkButton Content="Documentation" VerticalAlignment="Center" Click="OpenSysinternalsDocs_Click" />
-                        </StackPanel>
-                    </StackPanel>
-                </Grid>
-            </ScrollViewer>
-
-            <ScrollViewer x:Name="ToolShowcaseView" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="20" MaxWidth="760" Padding="36,28">
-
-                    <Border
-                        x:Name="ShowcaseHeroCard"
-                        Height="200"
-                        CornerRadius="8"
-                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        BorderThickness="1">
-                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
-                            <Border
-                                x:Name="ShowcaseIconPlate"
-                                Width="92"
-                                Height="92"
-                                CornerRadius="16"
-                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                HorizontalAlignment="Center">
-                                <Grid>
-                                    <Image x:Name="ShowcaseIcon" Width="64" Height="64" />
-                                    <Border
-                                        x:Name="ShowcaseCliBadge"
-                                        Width="62"
-                                        Height="62"
-                                        CornerRadius="12"
-                                        Visibility="Collapsed">
-                                        <FontIcon
-                                            x:Name="ShowcaseFallbackGlyph"
-                                            FontSize="30"
-                                            Foreground="White" />
-                                    </Border>
-                                </Grid>
-                            </Border>
-                            <TextBlock
-                                x:Name="ShowcaseMetaText"
-                                FontSize="12.5"
-                                HorizontalAlignment="Center"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </StackPanel>
-                    </Border>
-
-                    <StackPanel Spacing="10">
-                        <TextBlock x:Name="ShowcaseTitle" Style="{StaticResource TitleLargeTextBlockStyle}" FontWeight="SemiBold" />
-                        <TextBlock
-                            x:Name="ShowcaseDescription"
-                            FontSize="14"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            TextWrapping="Wrap"
-                            LineHeight="21" />
-
-                        <TextBlock Text="How to use" FontSize="15" FontWeight="SemiBold" Margin="0,10,0,0" />
-                        <TextBlock
-                            x:Name="ShowcaseHowToUse"
-                            FontSize="13.5"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            TextWrapping="Wrap"
-                            LineHeight="20" />
-
-                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
-                            <TextBlock Text="Command:" VerticalAlignment="Center" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <Border Style="{StaticResource KeycapBadgeStyle}">
-                                <TextBlock x:Name="ShowcaseCommandKeycap" FontFamily="Cascadia Mono, Consolas" FontSize="12.5" />
-                            </Border>
-                        </StackPanel>
-
-                        <WrapPanel ItemSpacing="10" LineSpacing="8" Margin="0,14,0,0">
-                            <Button
-                                x:Name="ShowcaseLaunchButton"
-                                Style="{StaticResource AccentButtonStyle}"
-                                Padding="16,8"
-                                AutomationProperties.Name="Launch Tool"
-                                Click="ShowcaseLaunch_Click">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <FontIcon Glyph="&#xE768;" FontSize="13" />
-                                    <TextBlock x:Name="ShowcaseLaunchText" Text="Launch Tool" />
-                                </StackPanel>
-                            </Button>
-                            <Button
-                                Padding="16,8"
-                                AutomationProperties.Name="Run as Administrator"
-                                Click="ShowcaseLaunchAdmin_Click">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <FontIcon Glyph="&#xEA18;" FontSize="13" />
-                                    <TextBlock Text="Run as Administrator" />
-                                </StackPanel>
-                            </Button>
-                            <Button Padding="16,8" Click="ShowcaseOpenDetail_Click">
-                                <TextBlock Text="Open Tool Page" />
-                            </Button>
-                            <HyperlinkButton Content="Learn more" VerticalAlignment="Center" Click="ShowcaseLearnMore_Click" />
-                        </WrapPanel>
-                    </StackPanel>
+                <StackPanel Spacing="{StaticResource HubItemSpacing}">
+                    <TextBlock Text="Welcome to SysHub" Style="{StaticResource HubPageTitleTextBlockStyle}" />
+                    <TextBlock
+                        Text="Look up any Microsoft Sysinternals tool, see what it does, and run it from one window."
+                        Style="{StaticResource BodyTextBlockStyle}" />
+                    <TextBlock
+                        x:Name="SuiteStatusText"
+                        AutomationProperties.LiveSetting="Polite"
+                        Style="{StaticResource BodyTextBlockStyle}"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
-            </ScrollViewer>
+
+                <controls:WrapPanel HorizontalSpacing="{StaticResource HubCardSpacing}" VerticalSpacing="{StaticResource HubItemSpacing}">
+                    <Button
+                        x:Name="PrimaryActionButton"
+                        Style="{StaticResource AccentButtonStyle}"
+                        Click="Destination_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource HubItemSpacing}">
+                            <FontIcon x:Name="PrimaryActionIcon" FontSize="{StaticResource HubIconSize}" />
+                            <TextBlock x:Name="PrimaryActionText" />
+                        </StackPanel>
+                    </Button>
+                    <HyperlinkButton Content="Sysinternals documentation" Click="OpenSysinternalsDocs_Click" />
+                </controls:WrapPanel>
+
+                <StackPanel x:Name="CardsSection" Spacing="{StaticResource HubCardSpacing}">
+                    <TextBlock x:Name="CardsTitleText" Style="{StaticResource HubSectionTitleTextBlockStyle}" />
+                    <ItemsRepeater x:Name="CardsRepeater">
+                        <ItemsRepeater.Layout>
+                            <views:CardGridLayout MinColumnWidth="264" Spacing="{StaticResource HubCardSpacing}" />
+                        </ItemsRepeater.Layout>
+                        <ItemsRepeater.ItemTemplate>
+                            <DataTemplate x:DataType="views:WelcomeCard">
+                                <Button
+                                    Style="{StaticResource HubCardButtonStyle}"
+                                    Tag="{x:Bind Destination}"
+                                    AutomationProperties.Name="{x:Bind Title}"
+                                    AutomationProperties.HelpText="{x:Bind Description}"
+                                    Click="Destination_Click">
+                                    <Grid ColumnSpacing="{StaticResource HubCardSpacing}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <Grid
+                                            Width="{StaticResource HubToolIconSize}"
+                                            Height="{StaticResource HubToolIconSize}"
+                                            VerticalAlignment="Top">
+                                            <Image
+                                                Source="{x:Bind Icon}"
+                                                AutomationProperties.AccessibilityView="Raw"
+                                                Visibility="{x:Bind IconVisibility}" />
+                                            <Border
+                                                Style="{StaticResource HubGlyphPlateStyle}"
+                                                Visibility="{x:Bind GlyphPlateVisibility}">
+                                                <FontIcon Glyph="{x:Bind Glyph}" FontSize="{StaticResource HubToolIconSmallSize}" />
+                                            </Border>
+                                        </Grid>
+
+                                        <StackPanel Grid.Column="1" Spacing="2">
+                                            <TextBlock
+                                                Text="{x:Bind Title}"
+                                                Style="{StaticResource HubCardTitleTextBlockStyle}"
+                                                TextWrapping="Wrap" />
+                                            <TextBlock Text="{x:Bind Description}" Style="{StaticResource HubCaptionTextBlockStyle}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsRepeater.ItemTemplate>
+                    </ItemsRepeater>
+                </StackPanel>
+            </StackPanel>
         </Grid>
-    </Grid>
+    </ScrollViewer>
 </Page>

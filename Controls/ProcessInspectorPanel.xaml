@@ -4,7 +4,8 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:CommunityToolkit.WinUI.Controls"
-    xmlns:tabular="using:Microsoft.UI.Xaml.Controls.Tabular"
+    xmlns:services="using:SysinternalsHub.Services"
+    xmlns:tv="using:WinUI.TableView"
     Loaded="ProcessInspectorPanel_Loaded"
     Unloaded="ProcessInspectorPanel_Unloaded">
 
@@ -15,60 +16,94 @@
     <Border
         Style="{StaticResource HubCardStyle}"
         Padding="14,12">
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="BadgeSeverities">
+                <VisualState x:Name="BadgeInformational">
+                    <VisualState.Setters>
+                        <Setter Target="StateBadgeBorder.Background" Value="{ThemeResource SystemFillColorAttentionBackgroundBrush}" />
+                        <Setter Target="StateBadgeText.Foreground" Value="{ThemeResource SystemFillColorAttentionBrush}" />
+                    </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="BadgeWarning">
+                    <VisualState.Setters>
+                        <Setter Target="StateBadgeBorder.Background" Value="{ThemeResource SystemFillColorCautionBackgroundBrush}" />
+                        <Setter Target="StateBadgeText.Foreground" Value="{ThemeResource SystemFillColorCautionBrush}" />
+                    </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="BadgeError">
+                    <VisualState.Setters>
+                        <Setter Target="StateBadgeBorder.Background" Value="{ThemeResource SystemFillColorCriticalBackgroundBrush}" />
+                        <Setter Target="StateBadgeText.Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+
         <Grid RowSpacing="10">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <Grid Grid.Row="0" ColumnSpacing="8">
+            <Grid Grid.Row="0" ColumnSpacing="8" RowSpacing="3">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
 
-                <StackPanel Grid.Column="0" Spacing="3" VerticalAlignment="Center">
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock
-                            x:Name="ProcessNameText"
-                            Grid.Column="0"
-                            Text="Process Inspector"
-                            FontSize="15"
-                            FontWeight="SemiBold"
-                            TextTrimming="CharacterEllipsis"
-                            MaxLines="1"
-                            VerticalAlignment="Center" />
-                        <Border
-                            x:Name="StateBadgeBorder"
-                            Grid.Column="1"
-                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1"
-                            CornerRadius="4"
-                            Padding="7,2"
-                            VerticalAlignment="Center">
-                            <TextBlock
-                                x:Name="StateBadgeText"
-                                Text="Ready"
-                                FontSize="11"
-                                FontWeight="SemiBold"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </Border>
-                    </Grid>
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
                     <TextBlock
-                        x:Name="ProcessMetaText"
-                        Text=""
-                        FontSize="12"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        x:Name="ProcessNameText"
+                        Grid.Column="0"
+                        Text="Process Inspector"
+                        FontSize="15"
+                        FontWeight="SemiBold"
                         TextTrimming="CharacterEllipsis"
-                        MaxLines="1" />
-                </StackPanel>
+                        MaxLines="1"
+                        VerticalAlignment="Center" />
+                    <Border
+                        x:Name="StateBadgeBorder"
+                        Grid.Column="1"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="4"
+                        Padding="7,2"
+                        VerticalAlignment="Center"
+                        Visibility="Collapsed">
+                        <TextBlock
+                            x:Name="StateBadgeText"
+                            FontSize="11"
+                            FontWeight="SemiBold" />
+                    </Border>
+                </Grid>
+
+                <TextBlock
+                    x:Name="ProcessMetaText"
+                    Grid.Row="1"
+                    Grid.ColumnSpan="2"
+                    FontSize="12"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    TextTrimming="CharacterEllipsis"
+                    MaxLines="1" />
+
+                <TextBlock
+                    x:Name="NotWatchingText"
+                    Grid.Row="2"
+                    Grid.ColumnSpan="2"
+                    FontSize="12"
+                    TextWrapping="Wrap"
+                    Visibility="Collapsed" />
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top">
                     <Button
@@ -92,45 +127,85 @@
                 </StackPanel>
             </Grid>
 
-            <controls:Segmented
-                x:Name="InspectorTabs"
+            <Border
                 Grid.Row="1"
-                HorizontalAlignment="Stretch"
-                AutomationProperties.Name="Process inspector tabs"
-                SelectionChanged="InspectorTabs_SelectionChanged">
-                <controls:SegmentedItem x:Name="OverviewTabItem" Content="Overview" Tag="overview" />
-                <controls:SegmentedItem x:Name="DllsTabItem" Content="DLLs" Tag="dlls" />
-                <controls:SegmentedItem x:Name="HandlesTabItem" Content="Handles" Tag="handles" />
-            </controls:Segmented>
-
-            <InfoBar
-                x:Name="ShellBanner"
-                Grid.Row="2"
-                IsOpen="False"
-                IsClosable="False"
-                Severity="Warning" />
-
-            <Grid Grid.Row="3">
-
+                Background="{ThemeResource ControlAltFillColorSecondaryBrush}"
+                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="{ThemeResource ControlCornerRadius}">
+                <!-- SelectorBar never scrolls by itself, so large text would cut off the last tab. -->
                 <ScrollViewer
-                    x:Name="OverviewTabView"
-                    VerticalScrollBarVisibility="Auto">
-                    <StackPanel Spacing="10" Padding="0,0,2,4">
+                    x:Name="TabStrip"
+                    HorizontalScrollBarVisibility="Auto"
+                    VerticalScrollBarVisibility="Disabled"
+                    SizeChanged="TabStrip_SizeChanged">
+                    <SelectorBar
+                        x:Name="InspectorTabs"
+                        Padding="0"
+                        AutomationProperties.Name="Process inspector tabs"
+                        PreviewKeyDown="InspectorTabs_PreviewKeyDown"
+                        SelectionChanged="InspectorTabs_SelectionChanged"
+                        SizeChanged="TabStrip_SizeChanged">
+                        <SelectorBarItem x:Name="OverviewTabItem" Text="Overview" Padding="12,6,12,4" />
+                        <SelectorBarItem x:Name="DllsTabItem" Text="DLLs" Padding="12,6,12,4" />
+                        <SelectorBarItem x:Name="HandlesTabItem" Text="Handles" Padding="12,6,12,4" />
+                    </SelectorBar>
+                </ScrollViewer>
+            </Border>
 
-                        <StackPanel
-                            x:Name="OverviewLoadingPanel"
-                            Orientation="Horizontal"
-                            Spacing="10"
+            <!-- The notices scroll with the tab, so a short drawer keeps its tabs and its footer on screen. -->
+            <ScrollViewer
+                x:Name="ContentScroller"
+                Grid.Row="2"
+                VerticalScrollBarVisibility="Auto"
+                SizeChanged="ContentArea_SizeChanged">
+                <StackPanel>
+                    <StackPanel x:Name="NoticeArea" SizeChanged="ContentArea_SizeChanged">
+                        <InfoBar
+                            x:Name="HeaderNoticeBar"
+                            Margin="0,0,0,10"
                             Visibility="Collapsed"
-                            Padding="4,8">
-                            <ProgressRing x:Name="OverviewProgressRing" Width="18" Height="18" IsActive="False" />
+                            IsClosable="False">
+                            <InfoBar.ActionButton>
+                                <Button x:Name="HeaderNoticeButton" Click="NoticeButton_Click" />
+                            </InfoBar.ActionButton>
+                        </InfoBar>
+                        <InfoBar
+                            x:Name="TabNoticeBar"
+                            Margin="0,0,0,10"
+                            Visibility="Collapsed"
+                            IsClosable="False">
+                            <InfoBar.ActionButton>
+                                <Button x:Name="TabNoticeButton" Click="NoticeButton_Click" />
+                            </InfoBar.ActionButton>
+                        </InfoBar>
+                        <Grid
+                            x:Name="TabLoadingStrip"
+                            Margin="0,0,0,10"
+                            ColumnSpacing="10"
+                            Visibility="Collapsed">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ProgressRing x:Name="TabProgressRing" Width="18" Height="18" IsActive="False" AutomationProperties.AccessibilityView="Raw" />
                             <TextBlock
-                                Text="Inspecting process &amp; digital signature..."
+                                x:Name="TabLoadingText"
+                                Grid.Column="1"
                                 FontSize="12.5"
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                TextWrapping="Wrap"
                                 VerticalAlignment="Center" />
-                        </StackPanel>
+                            <Button
+                                Grid.Column="2"
+                                Content="Cancel"
+                                AutomationProperties.Name="Cancel loading this tab"
+                                Click="CancelTabLoadBtn_Click" />
+                        </Grid>
+                    </StackPanel>
 
+                    <StackPanel x:Name="OverviewTabView" Spacing="10" Padding="0,0,2,4">
                         <Border
                             Background="{ThemeResource LayerOnMicaBaseAltFillColorSecondaryBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
@@ -140,7 +215,7 @@
                             <StackPanel Spacing="8">
                                 <TextBlock Text="Process details" FontSize="12.5" FontWeight="SemiBold" />
 
-                                <StackPanel Spacing="2">
+                                <StackPanel Spacing="4">
                                     <Grid>
                                         <TextBlock Text="Image path" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" VerticalAlignment="Center" />
                                         <Button
@@ -159,25 +234,41 @@
                                         Text="—"
                                         FontFamily="Cascadia Mono, Consolas"
                                         FontSize="11.5"
-                                        TextWrapping="Wrap"
-                                        IsTextSelectionEnabled="True" />
+                                        TextWrapping="Wrap" />
                                 </StackPanel>
 
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="Command line" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                <StackPanel Spacing="4">
+                                    <Grid MinHeight="22">
+                                        <TextBlock Text="Command line" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" VerticalAlignment="Center" />
+                                        <Button
+                                            x:Name="CopyCommandLineBtn"
+                                            Style="{StaticResource SubtleButtonStyle}"
+                                            HorizontalAlignment="Right"
+                                            Padding="6,2"
+                                            ToolTipService.ToolTip="Copy command line"
+                                            AutomationProperties.Name="Copy command line"
+                                            Click="CopyCommandLineBtn_Click">
+                                            <FontIcon Glyph="&#xE8C8;" FontSize="11" />
+                                        </Button>
+                                    </Grid>
+                                    <ScrollViewer x:Name="CommandLineView" MaxHeight="112" VerticalScrollBarVisibility="Auto">
+                                        <TextBlock
+                                            x:Name="CommandLineText"
+                                            FontFamily="Cascadia Mono, Consolas"
+                                            FontSize="11.5"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            TextWrapping="Wrap"
+                                            IsTextSelectionEnabled="True" />
+                                    </ScrollViewer>
                                     <TextBlock
-                                        x:Name="CommandLineText"
-                                        Text="—"
-                                        FontFamily="Cascadia Mono, Consolas"
-                                        FontSize="11.5"
+                                        x:Name="CommandLineReasonText"
+                                        FontSize="12"
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                        TextWrapping="Wrap"
-                                        IsTextSelectionEnabled="True" />
+                                        TextWrapping="Wrap" />
                                 </StackPanel>
 
                                 <TextBlock
                                     x:Name="OverviewMetricsText"
-                                    Text=""
                                     FontSize="11.5"
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                     TextWrapping="Wrap" />
@@ -185,6 +276,7 @@
                         </Border>
 
                         <Border
+                            x:Name="SignatureCard"
                             Background="{ThemeResource LayerOnMicaBaseAltFillColorSecondaryBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                             BorderThickness="1"
@@ -205,8 +297,14 @@
                                             Foreground="{ThemeResource SystemFillColorSuccessBrush}"
                                             Visibility="Collapsed" />
                                         <FontIcon
-                                            x:Name="SigCautionIcon"
+                                            x:Name="SigUnsignedIcon"
                                             Glyph="&#xE7BA;"
+                                            FontSize="14"
+                                            Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                            Visibility="Collapsed" />
+                                        <FontIcon
+                                            x:Name="SigNotConfirmedIcon"
+                                            Glyph="&#xE9CE;"
                                             FontSize="14"
                                             Foreground="{ThemeResource SystemFillColorCautionBrush}"
                                             Visibility="Collapsed" />
@@ -220,13 +318,23 @@
                                     <TextBlock
                                         x:Name="SigHeaderText"
                                         Grid.Column="1"
-                                        Text="Digital signature (sigcheck)"
+                                        Text="Digital signature"
                                         FontSize="12.5"
                                         FontWeight="SemiBold"
-                                        TextTrimming="CharacterEllipsis"
-                                        MaxLines="1"
+                                        TextWrapping="Wrap"
                                         VerticalAlignment="Center" />
                                 </Grid>
+
+                                <TextBlock x:Name="SigReasonText" FontSize="12" TextWrapping="Wrap" />
+
+                                <InfoBar
+                                    x:Name="SignatureNoticeBar"
+                                    Visibility="Collapsed"
+                                    IsClosable="False">
+                                    <InfoBar.ActionButton>
+                                        <Button x:Name="SignatureNoticeButton" Click="NoticeButton_Click" />
+                                    </InfoBar.ActionButton>
+                                </InfoBar>
 
                                 <StackPanel x:Name="SigDetailsPanel" Spacing="4" Visibility="Collapsed">
                                     <TextBlock x:Name="SigPublisherText" FontSize="12" TextWrapping="Wrap" />
@@ -236,279 +344,364 @@
                                 </StackPanel>
 
                                 <TextBlock
-                                    x:Name="SigStatusMessageText"
-                                    Text="Pending signature verification..."
+                                    x:Name="SigCheckingText"
                                     FontSize="12"
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                     TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
+                    </StackPanel>
 
-                        <StackPanel Spacing="6">
-                            <WrapPanel ItemSpacing="8" LineSpacing="6">
-                                <Button
-                                    x:Name="CopyCliButton"
-                                    Padding="10,6"
-                                    AutomationProperties.Name="Copy Sysinternals CLI command">
-                                    <Button.Flyout>
-                                        <MenuFlyout>
-                                            <MenuFlyoutItem x:Name="CopySigcheckCliItem" Text="Copy sigcheck command" Click="CopyCliItem_Click" Tag="signature" />
-                                            <MenuFlyoutItem x:Name="CopyDllsCliItem" Text="Copy Listdlls command" Click="CopyCliItem_Click" Tag="dlls" />
-                                            <MenuFlyoutItem x:Name="CopyHandlesCliItem" Text="Copy handle command" Click="CopyCliItem_Click" Tag="handles" />
-                                            <MenuFlyoutSeparator />
-                                            <MenuFlyoutItem x:Name="CopyKillCliItem" Text="Copy pskill command" Click="CopyCliItem_Click" Tag="kill" />
-                                            <MenuFlyoutItem x:Name="CopyKillTreeCliItem" Text="Copy pskill -t command" Click="CopyCliItem_Click" Tag="killTree" />
-                                        </MenuFlyout>
-                                    </Button.Flyout>
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon Glyph="&#xE8C8;" FontSize="12" />
-                                        <TextBlock Text="Copy CLI" FontSize="12" />
-                                    </StackPanel>
-                                </Button>
+                    <Grid x:Name="DllsTabView" MinHeight="200" Visibility="Collapsed" RowSpacing="8">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
 
-                                <Button
-                                    x:Name="EndProcessButton"
-                                    Padding="10,6"
-                                    IsEnabled="False"
-                                    AutomationProperties.Name="End process"
-                                    Click="EndProcessButton_Click">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon Glyph="&#xE711;" FontSize="11" />
-                                        <TextBlock Text="End process" FontSize="12" />
-                                    </StackPanel>
-                                </Button>
+                        <Grid Grid.Row="0" ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
 
-                                <Button
-                                    x:Name="EndTreeButton"
-                                    Padding="10,6"
-                                    IsEnabled="False"
-                                    AutomationProperties.Name="End process tree"
-                                    Click="EndTreeButton_Click">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon Glyph="&#xE8FD;" FontSize="11" />
-                                        <TextBlock Text="End tree" FontSize="12" />
-                                    </StackPanel>
-                                </Button>
-                            </WrapPanel>
+                            <TextBox
+                                x:Name="DllFilterBox"
+                                Grid.Column="0"
+                                PlaceholderText="Filter by path or address"
+                                AutomationProperties.Name="Filter loaded DLLs"
+                                TextChanged="DllFilterBox_TextChanged" />
 
                             <TextBlock
-                                x:Name="ProtectedNoticeText"
-                                Text="Protected process (System or SysHub) — termination is disabled."
+                                x:Name="DllCountText"
+                                Grid.Column="1"
                                 FontSize="11.5"
-                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                VerticalAlignment="Center"
+                                Margin="2,0" />
+                        </Grid>
+
+                        <Grid Grid.Row="1">
+                            <tv:TableView
+                                x:Name="DllsTableView"
+                                AllowLiveShaping="False"
+                                AutomationProperties.Name="Loaded DLLs"
+                                Style="{StaticResource HubTableViewStyle}"
+                                RowMinHeight="28"
+                                SizeChanged="DllsTableView_SizeChanged"
+                                ContextRequested="TableView_ContextRequested"
+                                PreviewKeyDown="TableView_PreviewKeyDown">
+                                <FlyoutBase.AttachedFlyout>
+                                    <MenuFlyout>
+                                        <MenuFlyoutItem Text="Copy path" Tag="path" Click="CopyDllItem_Click" />
+                                        <MenuFlyoutItem Text="Copy module name" Tag="module" Click="CopyDllItem_Click" />
+                                        <MenuFlyoutItem Text="Copy base address" Tag="base" Click="CopyDllItem_Click" />
+                                        <MenuFlyoutSeparator />
+                                        <MenuFlyoutItem Text="Copy row" Tag="row" Click="CopyDllItem_Click" />
+                                    </MenuFlyout>
+                                </FlyoutBase.AttachedFlyout>
+                                <tv:TableView.Columns>
+                                    <tv:TableViewTemplateColumn
+                                        x:Name="DllModuleColumn"
+                                        Header="Module"
+                                        SortMemberPath="FileName"
+                                        CanSort="True"
+                                        Width="116">
+                                        <DataTemplate x:DataType="services:RunnerInspectDllRowDto">
+                                            <TextBlock Style="{StaticResource HubTableTextStyle}" Text="{x:Bind FileName}" ToolTipService.ToolTip="{x:Bind FileName}" />
+                                        </DataTemplate>
+                                    </tv:TableViewTemplateColumn>
+                                    <tv:TableViewTemplateColumn
+                                        x:Name="DllSizeColumn"
+                                        Header="Size"
+                                        SortMemberPath="SizeBytes"
+                                        CanSort="True"
+                                        HeaderStyle="{StaticResource HubTableNumberHeaderStyle}"
+                                        Width="84">
+                                        <DataTemplate x:DataType="services:RunnerInspectDllRowDto">
+                                            <TextBlock Style="{StaticResource HubTableNumberStyle}" Text="{x:Bind SizeText}" />
+                                        </DataTemplate>
+                                    </tv:TableViewTemplateColumn>
+                                    <tv:TableViewTemplateColumn
+                                        x:Name="DllBaseColumn"
+                                        Header="Base address"
+                                        SortMemberPath="BaseAddress"
+                                        CanSort="True"
+                                        Width="150">
+                                        <DataTemplate x:DataType="services:RunnerInspectDllRowDto">
+                                            <TextBlock Style="{StaticResource HubTableTextStyle}" Text="{x:Bind BaseAddress}" ToolTipService.ToolTip="{x:Bind BaseAddress}" />
+                                        </DataTemplate>
+                                    </tv:TableViewTemplateColumn>
+                                    <tv:TableViewTemplateColumn
+                                        x:Name="DllPathColumn"
+                                        Header="Path"
+                                        SortMemberPath="Path"
+                                        CanSort="True"
+                                        Width="*"
+                                        MinWidth="176">
+                                        <DataTemplate x:DataType="services:RunnerInspectDllRowDto">
+                                            <TextBlock Style="{StaticResource HubTableTextStyle}" Text="{x:Bind Path}" ToolTipService.ToolTip="{x:Bind Path}" />
+                                        </DataTemplate>
+                                    </tv:TableViewTemplateColumn>
+                                </tv:TableView.Columns>
+                            </tv:TableView>
+
+                            <TextBlock
+                                x:Name="DllsEmptyText"
+                                Margin="4,8"
+                                FontSize="12.5"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                 TextWrapping="Wrap"
                                 Visibility="Collapsed" />
-                        </StackPanel>
-                    </StackPanel>
-                </ScrollViewer>
+                        </Grid>
+                    </Grid>
 
-                <Grid x:Name="DllsTabView" Visibility="Collapsed" RowSpacing="8">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
+                    <Grid x:Name="HandlesTabView" MinHeight="220" Visibility="Collapsed" RowSpacing="8">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
 
-                    <Grid Grid.Row="0" ColumnSpacing="6">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
+                        <Grid Grid.Row="0" ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
 
-                        <TextBox
-                            x:Name="DllFilterBox"
-                            Grid.Column="0"
-                            PlaceholderText="Filter DLL path or base..."
-                            AutomationProperties.Name="Filter loaded DLLs"
-                            TextChanged="DllFilterBox_TextChanged" />
+                            <ComboBox
+                                x:Name="HandleTypeComboBox"
+                                Grid.Column="0"
+                                Width="140"
+                                AutomationProperties.Name="Filter handles by type"
+                                SelectionChanged="HandleTypeComboBox_SelectionChanged" />
+
+                            <TextBox
+                                x:Name="HandleFilterBox"
+                                Grid.Column="1"
+                                PlaceholderText="Filter handles"
+                                AutomationProperties.Name="Filter open handles"
+                                TextChanged="HandleFilterBox_TextChanged" />
+                        </Grid>
 
                         <TextBlock
-                            x:Name="DllCountText"
-                            Grid.Column="1"
-                            FontSize="11.5"
+                            x:Name="HandleCountText"
+                            Grid.Row="1"
+                            FontSize="12"
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            VerticalAlignment="Center"
-                            Margin="2,0" />
+                            TextWrapping="Wrap" />
+
+                        <Grid Grid.Row="2">
+                            <tv:TableView
+                                x:Name="HandlesTableView"
+                                AllowLiveShaping="False"
+                                AutomationProperties.Name="Open handles"
+                                Style="{StaticResource HubTableViewStyle}"
+                                RowMinHeight="28"
+                                SelectionChanged="HandlesTableView_SelectionChanged"
+                                SizeChanged="HandlesTableView_SizeChanged"
+                                ContextRequested="TableView_ContextRequested"
+                                PreviewKeyDown="TableView_PreviewKeyDown">
+                                <FlyoutBase.AttachedFlyout>
+                                    <MenuFlyout>
+                                        <MenuFlyoutItem Text="Copy name" Tag="name" Click="CopyHandleItem_Click" />
+                                        <MenuFlyoutItem Text="Copy handle value" Tag="handle" Click="CopyHandleItem_Click" />
+                                        <MenuFlyoutItem Text="Copy access" Tag="access" Click="CopyHandleItem_Click" />
+                                        <MenuFlyoutSeparator />
+                                        <MenuFlyoutItem Text="Copy row" Tag="row" Click="CopyHandleItem_Click" />
+                                    </MenuFlyout>
+                                </FlyoutBase.AttachedFlyout>
+                                <tv:TableView.Columns>
+                                    <tv:TableViewTemplateColumn
+                                        x:Name="HandleTypeColumn"
+                                        Header="Type"
+                                        SortMemberPath="Type"
+                                        CanSort="True"
+                                        Width="96">
+                                        <DataTemplate x:DataType="services:RunnerInspectHandleRowDto">
+                                            <TextBlock Style="{StaticResource HubTableTextStyle}" Text="{x:Bind Type}" ToolTipService.ToolTip="{x:Bind Type}" />
+                                        </DataTemplate>
+                                    </tv:TableViewTemplateColumn>
+                                    <tv:TableViewTemplateColumn
+                                        x:Name="HandleAccessColumn"
+                                        Header="Access"
+                                        SortMemberPath="Access"
+                                        CanSort="True"
+                                        Width="110">
+                                        <DataTemplate x:DataType="services:RunnerInspectHandleRowDto">
+                                            <TextBlock Style="{StaticResource HubTableTextStyle}" Text="{x:Bind Access}" ToolTipService.ToolTip="{x:Bind Access}" />
+                                        </DataTemplate>
+                                    </tv:TableViewTemplateColumn>
+                                    <tv:TableViewTemplateColumn
+                                        x:Name="HandleValueColumn"
+                                        Header="Handle"
+                                        SortMemberPath="Handle"
+                                        CanSort="True"
+                                        Width="104">
+                                        <DataTemplate x:DataType="services:RunnerInspectHandleRowDto">
+                                            <TextBlock Style="{StaticResource HubTableTextStyle}" Text="{x:Bind Handle}" ToolTipService.ToolTip="{x:Bind Handle}" />
+                                        </DataTemplate>
+                                    </tv:TableViewTemplateColumn>
+                                    <tv:TableViewTemplateColumn
+                                        x:Name="HandleNameColumn"
+                                        Header="Name"
+                                        SortMemberPath="Name"
+                                        CanSort="True"
+                                        Width="*"
+                                        MinWidth="190">
+                                        <DataTemplate x:DataType="services:RunnerInspectHandleRowDto">
+                                            <TextBlock Style="{StaticResource HubTableTextStyle}" Text="{x:Bind Name}" ToolTipService.ToolTip="{x:Bind Name}" />
+                                        </DataTemplate>
+                                    </tv:TableViewTemplateColumn>
+                                </tv:TableView.Columns>
+                            </tv:TableView>
+
+                            <TextBlock
+                                x:Name="HandlesEmptyText"
+                                Margin="4,8"
+                                FontSize="12.5"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                TextWrapping="Wrap"
+                                Visibility="Collapsed" />
+                        </Grid>
+
+                        <Grid
+                            x:Name="HandleDetailStrip"
+                            Grid.Row="3"
+                            ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <!-- The height is fixed so that selecting a row never moves the rows. -->
+                            <ScrollViewer Height="50" VerticalScrollBarVisibility="Auto">
+                                <Grid>
+                                    <TextBlock
+                                        x:Name="HandleDetailText"
+                                        FontFamily="Cascadia Mono, Consolas"
+                                        FontSize="12"
+                                        TextWrapping="Wrap"
+                                        IsTextSelectionEnabled="True" />
+                                    <TextBlock
+                                        x:Name="HandleHintText"
+                                        FontSize="12"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        TextWrapping="Wrap" />
+                                </Grid>
+                            </ScrollViewer>
+                            <Button
+                                x:Name="CopyHandleNameBtn"
+                                Grid.Column="1"
+                                Padding="8,4"
+                                VerticalAlignment="Top"
+                                Content="Copy"
+                                Tag="name"
+                                AutomationProperties.Name="Copy handle name"
+                                Click="CopyHandleItem_Click" />
+                        </Grid>
+                    </Grid>
+                </StackPanel>
+            </ScrollViewer>
+
+            <Grid
+                x:Name="FooterArea"
+                Grid.Row="3"
+                Padding="0,10,0,0"
+                SizeChanged="EndButtons_SizeChanged"
+                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <TextBlock
+                    x:Name="ProtectedNoticeText"
+                    Margin="0,0,0,8"
+                    Text="This process can't be ended here because Windows or SysHub needs it."
+                    FontSize="12"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    TextWrapping="Wrap"
+                    Visibility="Collapsed" />
+
+                <!-- With large text the row does not fit a narrow drawer, so the red pair moves to a line of its own. A pair
+                     that does not fit there either is stacked in code. -->
+                <controls:WrapPanel
+                    Grid.Row="1"
+                    HorizontalSpacing="16"
+                    VerticalSpacing="8"
+                    StretchChild="Last">
+                    <DropDownButton
+                        x:Name="CopyCliButton"
+                        Padding="10,6"
+                        AutomationProperties.Name="Copy CLI command">
+                        <DropDownButton.Flyout>
+                            <MenuFlyout>
+                                <MenuFlyoutItem x:Name="CopySigcheckCliItem" Text="Copy sigcheck command" Click="CopyCliItem_Click" Tag="signature" />
+                                <MenuFlyoutItem x:Name="CopyDllsCliItem" Text="Copy Listdlls command" Click="CopyCliItem_Click" Tag="dlls" />
+                                <MenuFlyoutItem x:Name="CopyHandlesCliItem" Text="Copy handle command" Click="CopyCliItem_Click" Tag="handles" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem x:Name="CopyKillCliItem" Text="Copy pskill command" Click="CopyCliItem_Click" Tag="kill" />
+                            </MenuFlyout>
+                        </DropDownButton.Flyout>
+                        <TextBlock Text="Copy CLI" FontSize="12" />
+                    </DropDownButton>
+
+                    <StackPanel
+                        x:Name="EndButtons"
+                        HorizontalAlignment="Right"
+                        Orientation="Horizontal"
+                        Spacing="8">
+                        <StackPanel.Resources>
+                            <ResourceDictionary>
+                                <ResourceDictionary.ThemeDictionaries>
+                                    <ResourceDictionary x:Key="Light">
+                                        <StaticResource x:Key="ButtonForeground" ResourceKey="SystemFillColorCriticalBrush" />
+                                        <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="SystemFillColorCriticalBrush" />
+                                        <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="SystemFillColorCriticalBrush" />
+                                        <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="SystemFillColorCriticalBackgroundBrush" />
+                                        <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="SystemFillColorCriticalBackgroundBrush" />
+                                    </ResourceDictionary>
+                                    <ResourceDictionary x:Key="Dark">
+                                        <StaticResource x:Key="ButtonForeground" ResourceKey="SystemFillColorCriticalBrush" />
+                                        <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="SystemFillColorCriticalBrush" />
+                                        <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="SystemFillColorCriticalBrush" />
+                                        <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="SystemFillColorCriticalBackgroundBrush" />
+                                        <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="SystemFillColorCriticalBackgroundBrush" />
+                                    </ResourceDictionary>
+                                    <!-- Without this, High Contrast would take the Light or Dark aliases above. -->
+                                    <ResourceDictionary x:Key="HighContrast" />
+                                </ResourceDictionary.ThemeDictionaries>
+                            </ResourceDictionary>
+                        </StackPanel.Resources>
 
                         <Button
-                            Grid.Column="2"
-                            Style="{StaticResource SubtleButtonStyle}"
-                            Padding="7,6"
-                            Tag="dlls"
-                            ToolTipService.ToolTip="Copy Listdlls CLI command"
-                            AutomationProperties.Name="Copy Listdlls CLI command"
-                            Click="CopyCliItem_Click">
-                            <FontIcon Glyph="&#xE8C8;" FontSize="12" />
-                        </Button>
-                    </Grid>
-
-                    <Grid Grid.Row="1">
-                        <tabular:TableView
-                            x:Name="DllsTableView"
-                            CanUserSortColumns="True"
-                            CanUserResizeColumns="True"
-                            GridLinesVisibility="Horizontal"
-                            HeadersVisibility="Column"
-                            Density="Compact"
-                            IsReadOnly="True"
-                            SelectionMode="Single">
-                            <tabular:TableView.Columns>
-                                <tabular:TableViewTextColumn
-                                    Header="Base"
-                                    Binding="{Binding BaseAddress}"
-                                    SortMemberPath="BaseAddress"
-                                    Width="118" />
-                                <tabular:TableViewTextColumn
-                                    Header="Size"
-                                    Binding="{Binding SizeText}"
-                                    SortMemberPath="SizeBytes"
-                                    Width="76" />
-                                <tabular:TableViewTextColumn
-                                    Header="Path"
-                                    Binding="{Binding Path}"
-                                    SortMemberPath="Path"
-                                    Width="*" />
-                            </tabular:TableView.Columns>
-                        </tabular:TableView>
-
-                        <Border
-                            x:Name="DllsStatePanel"
-                            Visibility="Collapsed"
-                            Background="{ThemeResource LayerOnMicaBaseAltFillColorSecondaryBrush}"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1"
-                            CornerRadius="6"
-                            Padding="16">
-                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8">
-                                <ProgressRing x:Name="DllsProgressRing" Width="22" Height="22" IsActive="False" Visibility="Collapsed" HorizontalAlignment="Center" />
-                                <TextBlock
-                                    x:Name="DllsStateText"
-                                    Text="Select DLLs to inspect loaded modules."
-                                    FontSize="12.5"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    TextAlignment="Center"
-                                    TextWrapping="Wrap" />
-                                <Button
-                                    x:Name="DllsRetryBtn"
-                                    Content="Retry"
-                                    HorizontalAlignment="Center"
-                                    Visibility="Collapsed"
-                                    AutomationProperties.Name="Retry loading DLLs"
-                                    Click="DllsRetryBtn_Click" />
+                            x:Name="EndProcessButton"
+                            Padding="10,6"
+                            IsEnabled="False"
+                            AutomationProperties.Name="End process"
+                            SizeChanged="EndButtons_SizeChanged"
+                            Click="EndProcessButton_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xF140;" FontSize="12" />
+                                <TextBlock Text="End process" FontSize="12" />
                             </StackPanel>
-                        </Border>
-                    </Grid>
-                </Grid>
-
-                <Grid x:Name="HandlesTabView" Visibility="Collapsed" RowSpacing="8">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-
-                    <Grid Grid.Row="0" ColumnSpacing="6">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <ComboBox
-                            x:Name="HandleTypeComboBox"
-                            Grid.Column="0"
-                            MinWidth="126"
-                            AutomationProperties.Name="Filter handles by type"
-                            SelectionChanged="HandleTypeComboBox_SelectionChanged" />
-
-                        <TextBox
-                            x:Name="HandleFilterBox"
-                            Grid.Column="1"
-                            PlaceholderText="Filter handle name..."
-                            AutomationProperties.Name="Filter open handles"
-                            TextChanged="HandleFilterBox_TextChanged" />
+                        </Button>
 
                         <Button
-                            Grid.Column="2"
-                            Style="{StaticResource SubtleButtonStyle}"
-                            Padding="7,6"
-                            Tag="handles"
-                            ToolTipService.ToolTip="Copy handle CLI command"
-                            AutomationProperties.Name="Copy handle CLI command"
-                            Click="CopyCliItem_Click">
-                            <FontIcon Glyph="&#xE8C8;" FontSize="12" />
-                        </Button>
-                    </Grid>
-
-                    <InfoBar
-                        x:Name="HandlesTruncatedBanner"
-                        Grid.Row="1"
-                        IsOpen="False"
-                        IsClosable="False"
-                        Severity="Informational" />
-
-                    <Grid Grid.Row="2">
-                        <tabular:TableView
-                            x:Name="HandlesTableView"
-                            CanUserSortColumns="True"
-                            CanUserResizeColumns="True"
-                            GridLinesVisibility="Horizontal"
-                            HeadersVisibility="Column"
-                            Density="Compact"
-                            IsReadOnly="True"
-                            SelectionMode="Single">
-                            <tabular:TableView.Columns>
-                                <tabular:TableViewTextColumn
-                                    Header="Handle"
-                                    Binding="{Binding Handle}"
-                                    SortMemberPath="Handle"
-                                    Width="72" />
-                                <tabular:TableViewTextColumn
-                                    Header="Type"
-                                    Binding="{Binding Type}"
-                                    SortMemberPath="Type"
-                                    Width="86" />
-                                <tabular:TableViewTextColumn
-                                    Header="Access"
-                                    Binding="{Binding Access}"
-                                    SortMemberPath="Access"
-                                    Width="78" />
-                                <tabular:TableViewTextColumn
-                                    Header="Name"
-                                    Binding="{Binding Name}"
-                                    SortMemberPath="Name"
-                                    Width="*" />
-                            </tabular:TableView.Columns>
-                        </tabular:TableView>
-
-                        <Border
-                            x:Name="HandlesStatePanel"
-                            Visibility="Collapsed"
-                            Background="{ThemeResource LayerOnMicaBaseAltFillColorSecondaryBrush}"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1"
-                            CornerRadius="6"
-                            Padding="16">
-                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8">
-                                <ProgressRing x:Name="HandlesProgressRing" Width="22" Height="22" IsActive="False" Visibility="Collapsed" HorizontalAlignment="Center" />
-                                <TextBlock
-                                    x:Name="HandlesStateText"
-                                    Text="Select Handles to inspect open kernel handles."
-                                    FontSize="12.5"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    TextAlignment="Center"
-                                    TextWrapping="Wrap" />
-                                <Button
-                                    x:Name="HandlesRetryBtn"
-                                    Content="Retry"
-                                    HorizontalAlignment="Center"
-                                    Visibility="Collapsed"
-                                    AutomationProperties.Name="Retry loading handles"
-                                    Click="HandlesRetryBtn_Click" />
+                            x:Name="EndTreeButton"
+                            Padding="10,6"
+                            IsEnabled="False"
+                            AutomationProperties.Name="End tree"
+                            SizeChanged="EndButtons_SizeChanged"
+                            Click="EndTreeButton_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xF003;" FontSize="12" />
+                                <TextBlock Text="End tree" FontSize="12" />
                             </StackPanel>
-                        </Border>
-                    </Grid>
-                </Grid>
+                        </Button>
+                    </StackPanel>
+                </controls:WrapPanel>
             </Grid>
         </Grid>
     </Border>

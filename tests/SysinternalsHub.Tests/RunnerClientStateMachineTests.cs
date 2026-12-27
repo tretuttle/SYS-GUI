@@ -237,6 +237,205 @@ public sealed class RunnerClientStateMachineTests
         Assert.Equal(0, GetPendingCount(client));
     }
 
+    [Theory]
+    [InlineData(0, "\n", true)]
+    [InlineData(1, "\n", false)]
+    [InlineData(0, "\r\n", false)]
+    public async Task InboundFrameAtLimit_IsAcceptedAndOneByteMoreAborts(int bytesOverLimit, string lineEnding, bool accepted)
+    {
+        const string emptyFrame = """{"type":"ui.activate","data":{"target":""}}""";
+        int targetLength = RunnerProtocol.MaxRunnerToClientFrameBytes + bytesOverLimit - emptyFrame.Length;
+        string frame = emptyFrame.Insert(emptyFrame.Length - 3, new string('x', targetLength));
+
+        await using var server = new MockRunnerPipeServer(async (conn, ct) =>
+        {
+            var hello = await conn.ReadRequestAsync(ct);
+            if (hello is null) return;
+            await conn.SendOkAsync(hello.Id, MockRunnerPipeServer.DefaultHelloPayload(), ct);
+
+            var req = await conn.ReadRequestAsync(ct);
+            if (req is null) return;
+            await conn.SendRawBytesAsync(Encoding.UTF8.GetBytes(frame + lineEnding), ct);
+            await conn.SendOkAsync(req.Id, new { }, ct);
+            await conn.ReadRequestAsync(ct);
+        });
+
+        using var client = new RunnerClient(server.PipeName, server.ServerPid);
+        int? receivedLength = null;
+        client.UiActivate += ev => receivedLength = ev.Target?.Length;
+        await client.ConnectAndHelloAsync();
+
+        var reply = await client.SendRequestAsync("limit.op", new { }, timeout: TimeSpan.FromSeconds(10));
+
+        Assert.Equal(accepted, reply.Ok);
+        Assert.Equal(accepted ? null : "disconnected", reply.Error?.Code);
+        Assert.Equal(accepted ? targetLength : null, receivedLength);
+    }
+
+    /// <summary>
+    /// The client reads 16,384 bytes at a time. Each event line has 49 bytes, an odd number, so that many lines put a
+    /// newline at every offset of a read.
+    /// </summary>
+    [Fact]
+    public async Task FramesThatContinueIntoTheNextRead_ArriveOnceAndInOrder()
+    {
+        string[] targets = [.. Enumerable.Range(0, 16384).Select(i => i.ToString("D5"))];
+
+        await using var server = new MockRunnerPipeServer(async (conn, ct) =>
+        {
+            if (await conn.ReadRequestAsync(ct) is not { } hello) return;
+            await conn.SendOkAsync(hello.Id, MockRunnerPipeServer.DefaultHelloPayload(), ct);
+            if (await conn.ReadRequestAsync(ct) is not { } req) return;
+
+            string blankLines = string.Concat(Enumerable.Repeat("\r\n", 5));
+            string events = string.Concat(targets.Select(target => $$$"""{"type":"ui.activate","data":{"target":"{{{target}}}"}}""" + "\n"));
+            string replyLine = $$"""{"re":{{req.Id}},"ok":true}""" + "\n";
+            await conn.SendRawBytesAsync(Encoding.UTF8.GetBytes(blankLines + events + replyLine), ct);
+            await conn.ReadRequestAsync(ct);
+        });
+
+        using var client = new RunnerClient(server.PipeName, server.ServerPid);
+        var received = new List<string?>();
+        client.UiActivate += ev => received.Add(ev.Target);
+        await client.ConnectAndHelloAsync();
+
+        var reply = await client.SendRequestAsync("burst.op", new { }, timeout: TimeSpan.FromSeconds(10));
+
+        Assert.True(reply.Ok, reply.Error?.Message);
+        Assert.Equal(targets, received);
+    }
+
+    /// <summary>
+    /// A frame that starts with the Runner's exact bytes is read straight from UTF-8. A leading space means nothing in
+    /// JSON but breaks that match, so the second copy of each line goes through the document path.
+    /// </summary>
+    [Theory]
+    [InlineData("processes")]
+    [InlineData("endpoints")]
+    public async Task MonitorLine_HasTheSameOutcomeOnBothReadPaths(string feed)
+    {
+        var failures = new List<string>();
+        foreach (var (template, expected) in MonitorLines())
+        {
+            string line = template.Replace("$feed", feed);
+            var observed = await Task.WhenAll(ObserveLineAsync(line), ObserveLineAsync(" " + line));
+            if (observed[0] != observed[1] || observed[0].Outcome != expected)
+            {
+                failures.Add($"{line}\n  expected {expected}\n  direct   {observed[0]}\n  document {observed[1]}");
+            }
+        }
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>Lines are Latin-1, one char per byte, so that they can hold invalid UTF-8.</summary>
+    private static IEnumerable<(string Line, string Outcome)> MonitorLines()
+    {
+        const string start = """{"type":"monitor.$feed","data":""";
+        const string data = """{"intervalMs":2000,"rows":[{"count":1,"cpuPercent":0.1,"key":"k","name":"a","parentPid":null,"pid":4,"processName":"a"}],"timestamp":"12:00:02"}""";
+
+        yield return (start + data + "}", "event");
+        yield return (start + "{}}", "event");
+        yield return (start + " " + data + "\t}", "event");
+        yield return (start + data + "} ", "event");
+        yield return (start + data + "}\r", "event");
+        yield return (start + """{"timestamp":"\u0041\n\"\\ """ + "\u00c3\u00a9\"}}", "event");
+        yield return (start + """{"timestamp":"a","timestamp":"b","TIMESTAMP":"c"}}""", "event");
+        yield return (start + """{"extra":{"rows":[{}]},"rows":[{"pid":4,"extra":[1]}]}}""", "event");
+        yield return (start + """{"rows":null,"timestamp":null}}""", "event");
+        yield return (start + "null}", "nothing");
+
+        yield return ("""{"data":""" + data + ""","type":"monitor.$feed"}""", "event");
+        yield return ("""{"type":"monitor.$feed","extra":[1],"data":""" + data + "}", "event");
+        yield return (start + data + ""","extra":{"a":[1]}}""", "event");
+        yield return (start + data + ""","data":{"timestamp":"second"}}""", "event");
+        yield return (start + data + ""","data":null}""", "nothing");
+        yield return (start + data + ""","type":"unknown"}""", "nothing");
+        yield return ("""{"type":"m\u006fnitor.$feed","data":""" + data + "}", "event");
+        yield return ("""{"type":"monitor.$feed2","data":""" + data + "}", "nothing");
+
+        yield return (start + data + ""","re":$re,"ok":true}""", "reply");
+        yield return ("""{"re":$re,"ok":true,"type":"monitor.$feed","data":""" + data + "}", "reply");
+        yield return (start + data + ""","re":"x"}""", "malformed");
+        yield return (start + """{"re":$re}}""", "event");
+
+        yield return ("""{"type":"monitor.$feed"}""", "malformed");
+        yield return (start + "}", "malformed");
+        yield return (start, "malformed");
+        yield return (start + "[]}", "malformed");
+        yield return (start + "5}", "malformed");
+        yield return (start + "\"x\"}", "malformed");
+        yield return (start + """{"rows":{}}}""", "malformed");
+        yield return (start + """{"rows":[{"pid":4},{"pid":"x"}]}}""", "malformed");
+        yield return (start + """{"rows":[{"pid":4.5}]}}""", "malformed");
+        yield return (start + """{"rows":[{"pid":3000000000}]}}""", "malformed");
+        yield return (start + """{"timestamp":5}}""", "malformed");
+        yield return (start + """{"intervalMs":NaN}}""", "malformed");
+
+        yield return (start + data, "malformed");
+        yield return (start + data[..^1], "malformed");
+        yield return (start + data + "]", "malformed");
+        yield return (start + data + "}}", "malformed");
+        yield return (start + data + "}!", "malformed");
+        yield return (start + data + "}{}", "malformed");
+        yield return (start + data + ",}", "malformed");
+        yield return (start + data + data + "}", "malformed");
+        yield return (start + """{"rows":[],}}""", "malformed");
+        yield return (start + "/**/" + data + "}", "malformed");
+        yield return ("\u00ef\u00bb\u00bf" + start + data + "}", "malformed");
+
+        yield return (start + "{\"timestamp\":\"a\u00ff\u00c3\"}}", "event");
+        yield return (start + "{\"timestamp\":\"\u00ed\u00a0\u0080\"}}", "event");
+        yield return (start + "{\"rows\":[{\"pid\":4,\"name\":\"\u00ff\",\"processName\":\"\u00ff\"}]}}", "event");
+        yield return (start + "{\"extra\":\"\u00ff\",\"\u00ff\":1,\"timestamp\":\"a\"}}", "event");
+        yield return (start + "{\"timestamp\u00ff\":\"a\"}}", "event");
+        yield return (start + "{\u00ff}}", "malformed");
+        yield return (start + """{"timestamp":"\ud800"}}""", "malformed");
+        yield return (start + """{"extra":"\ud800"}}""", "event");
+        yield return (start + "{\"timestamp\":\"\u0001\"}}", "malformed");
+
+        // The envelope and the data are two of the 64 levels that JSON may have here.
+        yield return (start + "{\"extra\":" + new string('[', 62) + new string(']', 62) + "}}", "event");
+        yield return (start + "{\"extra\":" + new string('[', 63) + new string(']', 63) + "}}", "malformed");
+
+        yield return (start + """{"timestamp":"subscriber throws"}}""", "event, malformed");
+    }
+
+    private sealed record LineObservation(string Outcome, string Payload);
+
+    /// <summary>
+    /// Sends the line, four malformed ones, and the reply to a request, all in one write. The client reaches the reply
+    /// only if it accepted the line, because it stops at the fifth malformed frame in a row.
+    /// </summary>
+    private static async Task<LineObservation> ObserveLineAsync(string line)
+    {
+        await using var server = new MockRunnerPipeServer(async (conn, ct) =>
+        {
+            if (await conn.ReadRequestAsync(ct) is not { } hello) return;
+            await conn.SendOkAsync(hello.Id, MockRunnerPipeServer.DefaultHelloPayload(), ct);
+            if (await conn.ReadRequestAsync(ct) is not { } probe) return;
+            string lines = line + "\n!\n!\n!\n!\n" + """{"re":$re,"ok":true,"data":"survived"}""" + "\n";
+            await conn.SendRawBytesAsync(Encoding.Latin1.GetBytes(lines.Replace("$re", probe.Id.ToString())), ct);
+            await conn.ReadRequestAsync(ct);
+        });
+        using var client = new RunnerClient(server.PipeName, server.ServerPid);
+
+        var events = new List<string>();
+        void Observe(string name, object ev, string timestamp)
+        {
+            events.Add(name + JsonSerializer.Serialize(ev));
+            if (timestamp == "subscriber throws") throw new InvalidOperationException(timestamp);
+        }
+        client.MonitorProcesses += ev => Observe("processes", ev, ev.Timestamp);
+        client.MonitorEndpoints += ev => Observe("endpoints", ev, ev.Timestamp);
+        await client.ConnectAndHelloAsync();
+
+        var reply = await client.SendRequestAsync("probe", new { });
+        string? replyData = reply.Data?.GetRawText();
+        string end = !reply.Ok ? "malformed" : replyData == "\"survived\"" ? "" : "reply";
+        var outcome = events.Select(_ => "event").Append(end).Where(part => part != "").DefaultIfEmpty("nothing");
+        return new LineObservation(string.Join(", ", outcome), string.Join(" ", events) + replyData);
+    }
+
     [Fact]
     public async Task RequestTimeout_CleansUpPendingTcsAndIsolatesPipeWithoutTeardown()
     {

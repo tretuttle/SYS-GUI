@@ -1,4 +1,4 @@
-export const title = "LiveMonitor Sync (Pre-Fix - Pre-Send Cache, M2 Detach Race, M3 Double-Fail)";
+export const title = "LiveMonitor Sync (Pre-Fix - Pre-Send Cache, Detach Race, Double-Fail Rollback)";
 
 export const colors = {
   detached: "tan",
@@ -20,7 +20,7 @@ export const state = (v) => {
     v.pipe === "Connected" &&
     v.inFlightToggles === 0 &&
     v.runnerActive;
-  const bM3 =
+  const bRollback =
     v.pipe === "Connected" &&
     v.uiAttached &&
     v.inFlightToggles === 0 &&
@@ -28,10 +28,10 @@ export const state = (v) => {
     (!v.runnerActive || v.uiMode !== v.runnerMode);
 
   if (bDetached) {
-    return "Bug M2: Runner polling after Detach";
+    return "Bug: Runner polling after Detach";
   }
-  if (bM3) {
-    return "Bug M3: Rollback restored unconfirmed click";
+  if (bRollback) {
+    return "Bug: Rollback restored unconfirmed click";
   }
   if (bReconnect) {
     return "Bug: UI and Runner disagree after reconnect";

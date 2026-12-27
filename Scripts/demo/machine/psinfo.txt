@@ -1,0 +1,16 @@
+System information for \\DEMO-PC:
+Uptime:                    {uptime}
+Kernel version:            Windows 10 Pro, Multiprocessor Free
+Product type:              Professional
+Product version:           6.3
+Service pack:              0
+Kernel build number:       26100
+Registered organization:   
+Registered owner:          Demo User
+IE version:                9.0000
+System root:               C:\Windows
+Processors:                8
+Processor speed:           2.9 GHz
+Processor type:            Virtual CPU @ 2.90GHz
+Physical memory:           8192 MB
+Video driver:              Microsoft Basic Display Adapter

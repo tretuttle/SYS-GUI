@@ -113,6 +113,25 @@ public sealed class RunnerDiscoverySnapshot
 {
     public RunnerInstallInfo InstallInfo { get; set; } = new();
     public List<RunnerToolDto> Tools { get; set; } = new();
+    /// <summary>Whether the runner may start itself again as administrator, from <see cref="RunnerElevationDto.Path"/>.</summary>
+    public RunnerElevationDto RestartAsAdministrator { get; set; } = new();
+}
+
+/// <summary>
+/// Whether the runner starts a program as administrator. It sends <see cref="UncheckedState"/> first and a new catalog once
+/// it has read the files.
+/// </summary>
+public sealed class RunnerElevationDto
+{
+    public const string UncheckedState = "unchecked";
+    public const string AllowedState = "allowed";
+    public const string RefusedState = "refused";
+
+    public string State { get; set; } = UncheckedState;
+    /// <summary>Why the runner refuses, as the user should read it.</summary>
+    public string? Reason { get; set; }
+    /// <summary>The file without links in its path, where the window starts it itself.</summary>
+    public string? Path { get; set; }
 }
 
 public sealed class RunnerInstallInfo
@@ -162,6 +181,7 @@ public sealed class RunnerToolDto
     public string FileVersion { get; set; } = string.Empty;
     public bool IsInstalled { get; set; }
     public bool IsPinned { get; set; }
+    public RunnerElevationDto Elevation { get; set; } = new();
 }
 
 public sealed class RunnerSettingsPatch
@@ -187,6 +207,14 @@ public sealed class RunnerToolLaunchedEvent
 {
     public string ToolId { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
+}
+
+public sealed class RunnerToolLaunchFailedEvent
+{
+    public string ToolId { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string ErrorCode { get; set; } = string.Empty;
     public string Message { get; set; } = string.Empty;
 }
 
@@ -299,6 +327,13 @@ public sealed class RunnerInspectOverviewDto
     public bool IsProtected { get; set; }
 }
 
+public enum ProcessSignatureVerdict
+{
+    Signed,
+    Unsigned,
+    NotConfirmed
+}
+
 public sealed class RunnerInspectSignatureDto
 {
     public string Status { get; set; } = string.Empty;
@@ -306,14 +341,31 @@ public sealed class RunnerInspectSignatureDto
     public string? ErrorMessage { get; set; }
     public string? Verified { get; set; }
     public bool IsSigned { get; set; }
-    public string? Date { get; set; }
-    public string? Publisher { get; set; }
-    public string? Company { get; set; }
-    public string? Description { get; set; }
-    public string? Product { get; set; }
-    public string? ProductVersion { get; set; }
-    public string? FileVersion { get; set; }
+
+    // When Windows rejects a signature, Verified holds its reason, and that file must never be called unsigned.
+    [JsonIgnore]
+    public ProcessSignatureVerdict Verdict => (IsSigned, Verified) switch
+    {
+        (true, _) => ProcessSignatureVerdict.Signed,
+        (_, "Unsigned") => ProcessSignatureVerdict.Unsigned,
+        _ => ProcessSignatureVerdict.NotConfirmed
+    };
+
+    public string? Date { get; set => field = ValueOrNull(value); }
+    public string? Publisher { get; set => field = ValueOrNull(value); }
+    public string? Company { get; set => field = ValueOrNull(value); }
+    public string? Description { get; set => field = ValueOrNull(value); }
+    public string? Product { get; set => field = ValueOrNull(value); }
+    public string? ProductVersion { get; set => field = ValueOrNull(value); }
+    public string? FileVersion { get; set => field = ValueOrNull(value); }
     public string? MachineType { get; set; }
+
+    /// <summary>True when Windows did not confirm that the process runs the file that this is about.</summary>
+    public bool? RunningFileNotConfirmed { get; set; }
+
+    // Sigcheck prints "n/a" for a field that has no value.
+    private static string? ValueOrNull(string? printed)
+        => string.IsNullOrWhiteSpace(printed) || printed.Trim().Equals("n/a", StringComparison.OrdinalIgnoreCase) ? null : printed;
 }
 
 public sealed class RunnerInspectDllRowDto
@@ -374,7 +426,15 @@ public sealed class RunnerInspectCliCommandsDto
     public string Dlls { get; set; } = string.Empty;
     public string Handles { get; set; } = string.Empty;
     public string Kill { get; set; } = string.Empty;
-    public string KillTree { get; set; } = string.Empty;
+}
+
+public enum ProcessInspectRestriction
+{
+    None,
+    Kernel,
+    ProtectedProcess,
+    ElevationRequired,
+    AccessDenied
 }
 
 public sealed class RunnerMonitorInspectReply
@@ -384,7 +444,32 @@ public sealed class RunnerMonitorInspectReply
     public uint Gen { get; set; }
     public string ProcessState { get; set; } = string.Empty;
     public bool IsProtected { get; set; }
+    public string? Restriction { get; set; }
+
+    // A reason this client does not know must never turn into advice to elevate.
+    [JsonIgnore]
+    public ProcessInspectRestriction RestrictionKind => Restriction switch
+    {
+        null or "" => ProcessInspectRestriction.None,
+        "kernel" => ProcessInspectRestriction.Kernel,
+        "protected_process" => ProcessInspectRestriction.ProtectedProcess,
+        "elevation_required" => ProcessInspectRestriction.ElevationRequired,
+        _ => ProcessInspectRestriction.AccessDenied
+    };
+
     public string? ImagePath { get; set; }
+
+    /// <summary>
+    /// The path that the program's file had when the process started, such as <c>\Device\HarddiskVolume3\Tools\demo.exe</c>.
+    /// <see cref="ImagePath"/> follows a rename, and this does not. Null when Windows does not give it.
+    /// </summary>
+    public string? StartImagePath { get; set; }
+
+    /// <summary>
+    /// Process creation time from <c>GetProcessTimes</c> in 100-ns units, serialized as a decimal string.
+    /// </summary>
+    public string? CreationTime { get; set; }
+
     public RunnerInspectOverviewDto? Overview { get; set; }
     public RunnerInspectSignatureDto? Signature { get; set; }
     public RunnerInspectDllsDto? Dlls { get; set; }

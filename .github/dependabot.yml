@@ -1,0 +1,10 @@
+# The workflows pin each action to a commit SHA, and only an update pull request moves a SHA.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']

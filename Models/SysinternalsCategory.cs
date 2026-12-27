@@ -28,7 +28,7 @@ public sealed record CategoryMeta(
             "Process Utilities",
             "Process",
             "Inspect running processes, threads, DLLs, handles, memory maps, and remote execution.",
-            "\uE9D9"),
+            "\uE950"),
         new(
             SysinternalsCategory.FileAndDisk,
             "filedisk",

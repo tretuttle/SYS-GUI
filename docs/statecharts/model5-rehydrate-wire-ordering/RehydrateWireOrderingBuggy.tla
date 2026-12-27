@@ -1,15 +1,15 @@
 -------------------- MODULE RehydrateWireOrderingBuggy --------------------
 (*
   Formal model of RunnerClient hello rehydration & first-connect event ordering
-  prior to Wave 6c (no fictitious SettingsService revision field — pure wire ordering!):
+  prior to the pre-connect subscribe and FIFO hello ordering fixes.
 
-  Demonstrates BOTH real A1/ST1 defects:
-  1. First-connect race (8a90cb0, Opus #6): App.xaml.cs called ConnectAndHelloAsync
-     (starting ReadLoopAsync) BEFORE constructing and subscribing Settings/Launcher/
+  Demonstrates BOTH pre-fix defects:
+  1. First-connect race: App.xaml.cs called ConnectAndHelloAsync (starting
+     ReadLoopAsync) BEFORE constructing and subscribing Settings/Launcher/
      MonitorStore services, so any wire event (`acquire.exit`, `settings.changed`)
      arriving immediately after initial `hello` was silently dropped (0 subscribers)!
-  2. Reconnect TCS-hop race (893d601, Opus A1/ST1): delayed SnapshotRehydrated(hello)
-     after direct wire events overwrote newer `acquire.exit` and rolled settings back!
+  2. Reconnect TCS-hop race: delayed SnapshotRehydrated(hello) after direct wire
+     events overwrote newer `acquire.exit` and rolled settings back!
 *)
 EXTENDS Naturals
 
@@ -24,7 +24,7 @@ VARIABLES
     helloHopPending,      \* BOOLEAN: SnapshotRehydrated(hello) still awaiting async hop
     acquireExitPending,   \* BOOLEAN: acquire.exit frame on wire after hello
     settingsEventPending, \* BOOLEAN: settings.changed("v2") frame on wire after hello
-    uiAcquireActive,      \* BOOLEAN: ToolLauncherService._isAcquireActive
+    uiAcquireActive,      \* BOOLEAN: pre-fix install-active flag in ToolLauncherService
     uiSettingsVal,        \* "v1" | "v2": SettingsService.Current
     eventDropped,         \* BOOLEAN: ghost observer — wire event fired with 0 subscribers
     staleHelloOverwrote   \* BOOLEAN: ghost observer — older hello overwrote newer wire event

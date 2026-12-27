@@ -2,18 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Runtime.InteropServices;
 using System.Threading.Tasks;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls.Tabular;
 
 namespace SysinternalsHub.Services;
 
 public enum MonitorSection
 {
     Processes,
-    Connections,
-    Scratchpad
+    Connections
 }
 
 public enum MonitorSubscriptionState
@@ -22,7 +18,6 @@ public enum MonitorSubscriptionState
     Active,
     Paused,
     PausedRefreshing,
-    Idle,
     Disposed
 }
 
@@ -64,6 +59,9 @@ public sealed class LiveProcessRow : INotifyPropertyChanged
 
     public int Pid { get; init; }
     public uint Generation { get; init; }
+
+    /// <summary>How long the process had been running when the latest sample was taken.</summary>
+    public double ElapsedSeconds { get; set; }
 
     public string Name
     {
@@ -315,8 +313,6 @@ public sealed class LiveConnectionRow : INotifyPropertyChanged
     }
 }
 
-public readonly record struct TelemetryBarItem(string Label, double ValueMb);
-
 public sealed class SysinternalsMonitorStore : IDisposable
 {
     private const int MaxTelemetryPoints = 30;
@@ -328,8 +324,7 @@ public sealed class SysinternalsMonitorStore : IDisposable
     private readonly Dictionary<MonitorSection, SectionMonitorStatus> _sectionStatuses = new()
     {
         [MonitorSection.Processes] = new SectionMonitorStatus(true, "ok", string.Empty),
-        [MonitorSection.Connections] = new SectionMonitorStatus(true, "ok", string.Empty),
-        [MonitorSection.Scratchpad] = new SectionMonitorStatus(true, "ok", string.Empty)
+        [MonitorSection.Connections] = new SectionMonitorStatus(true, "ok", string.Empty)
     };
 
     private readonly HashSet<(int Pid, uint Gen)> _liveKeysScratch = new(384);
@@ -359,41 +354,18 @@ public sealed class SysinternalsMonitorStore : IDisposable
     public double LatestPrivateMemoryGb { get; private set; }
     public int TotalRawEndpoints { get; private set; }
     public int Ipv6RawEndpoints { get; private set; }
-    public IReadOnlyList<TelemetryBarItem> TopPrivateConsumers { get; private set; } = Array.Empty<TelemetryBarItem>();
 
     public bool ProcessTreeEnabled { get; set; }
     public string ProcessFilterText { get; set; } = string.Empty;
     public bool ConnectionGroupByState { get; set; }
     public string ConnectionFilterText { get; set; } = string.Empty;
-    public byte[]? ScratchpadInkBytes { get; set; }
-    public ElementTheme? ScratchpadInkTheme { get; set; }
 
     public ObservableCollection<LiveProcessRow> Processes { get; } = new();
     public ObservableCollection<LiveConnectionRow> Connections { get; } = new();
-    public TableViewSource? ProcessTableSource { get; private set; }
-    public TableViewSource? ConnectionsTableSource { get; private set; }
 
     public ObservableCollection<string> TimeLabels { get; } = new();
     public ObservableCollection<double> CpuHistory { get; } = new();
     public ObservableCollection<double> PrivateMemoryHistory { get; } = new();
-    public ObservableCollection<string> TopProcessNames { get; } = new();
-    public ObservableCollection<double> TopProcessMemoryMb { get; } = new();
-
-    public bool HasPrivateMemoryPercentHistory
-    {
-        get
-        {
-            if (PrivateMemoryHistory.Count != TimeLabels.Count || PrivateMemoryHistory.Count == 0)
-            {
-                return false;
-            }
-            for (int i = 0; i < PrivateMemoryHistory.Count; i++)
-            {
-                if (!double.IsNaN(PrivateMemoryHistory[i])) return true;
-            }
-            return false;
-        }
-    }
 
     public bool IsPaused => _isPaused;
     public MonitorSection ActiveSection => _activeSection;
@@ -435,57 +407,14 @@ public sealed class SysinternalsMonitorStore : IDisposable
 
     public SectionMonitorStatus GetSectionStatus(MonitorSection section)
     {
-        if (section == MonitorSection.Scratchpad)
-        {
-            return new SectionMonitorStatus(true, "ok", string.Empty);
-        }
         return _sectionStatuses.TryGetValue(section, out var st)
             ? st
             : new SectionMonitorStatus(true, "ok", string.Empty);
     }
 
-    /// <summary>
-    /// Creates persistent <see cref="TableViewSource"/> wrappers for <see cref="Processes"/> and
-    /// <see cref="Connections"/> with <see cref="TableViewSource.IsLiveShaping"/> disabled and no
-    /// active default <c>Sort(...)</c> descriptor.
-    ///
-    /// In <c>Microsoft.UI.Xaml.Controls.Tabular.dll</c> (WinAppSDK 2.7.1-experimental), enabling
-    /// <c>IsLiveShaping</c> queues a full <c>TableViewSource::Rebuild()</c> (<c>Clear()</c> +
-    /// <c>CollectionChange::Reset</c>) on every 2s tick, and keeping any <c>Sort</c> active causes
-    /// <c>TableViewSource::OnVectorChanged</c> to bypass O(1) incremental <c>ItemInserted</c>/<c>ItemRemoved</c>
-    /// updates and invoke <c>Rebuild()</c> + <c>Reset</c> synchronously on every individual <c>Add</c>/<c>RemoveAt</c>
-    /// — leaking native memory on every reset. Pre-ordering <see cref="Processes"/> (by <see cref="LiveProcessRow.PrivateKb"/>
-    /// descending) and <see cref="Connections"/> (by <see cref="LiveConnectionRow.State"/> ascending) in C# keeps
-    /// default live updates on the zero-reset incremental path while preserving interactive column-header sorting,
-    /// filtering, Tree (<c>ParentBy</c>), and Grouping (<c>GroupBy</c>).
-    /// </summary>
-    public void EnsureTableSourcesInitialized()
-    {
-        if (ProcessTableSource is null)
-        {
-            ProcessTableSource = TableViewSource.From(Processes);
-            ProcessTableSource.IsLiveShaping = false;
-        }
-
-        if (ConnectionsTableSource is null)
-        {
-            ConnectionsTableSource = TableViewSource.From(Connections);
-            ConnectionsTableSource.IsLiveShaping = false;
-        }
-    }
-
     public void Attach()
     {
         if (_subscriptionState == MonitorSubscriptionState.Disposed) return;
-        try
-        {
-            EnsureTableSourcesInitialized();
-        }
-        catch (COMException)
-        {
-            // WinUI Tabular COM activation is unavailable in headless test hosts;
-            // LiveMonitorPage calls EnsureTableSourcesInitialized() directly on the UI thread.
-        }
         long seq = ++_intentSeq;
         _pendingDetachStop = false;
         _attachCount++;
@@ -554,14 +483,14 @@ public sealed class SysinternalsMonitorStore : IDisposable
             _isPaused = _lastConfirmedPaused;
             _pendingRefreshSection = null;
             UpdateSubscriptionState();
-            TelemetryUpdated?.Invoke(this, EventArgs.Empty);
         }
+        TelemetryUpdated?.Invoke(this, EventArgs.Empty);
         return ok;
     }
 
     public async Task<bool> RefreshOnceAsync()
     {
-        if (_subscriptionState == MonitorSubscriptionState.Disposed || _activeSection == MonitorSection.Scratchpad)
+        if (_subscriptionState == MonitorSubscriptionState.Disposed)
         {
             return false;
         }
@@ -589,18 +518,13 @@ public sealed class SysinternalsMonitorStore : IDisposable
 
         bool hasPendingRefresh = _isPaused
             && _pendingRefreshSection is MonitorSection reqSec
-            && reqSec == _activeSection
-            && _activeSection != MonitorSection.Scratchpad;
+            && reqSec == _activeSection;
 
         if (_attachCount == 0)
         {
             _subscriptionState = hasPendingRefresh
                 ? MonitorSubscriptionState.PausedRefreshing
                 : MonitorSubscriptionState.Detached;
-        }
-        else if (_activeSection == MonitorSection.Scratchpad)
-        {
-            _subscriptionState = MonitorSubscriptionState.Idle;
         }
         else if (_isPaused)
         {
@@ -708,10 +632,13 @@ public sealed class SysinternalsMonitorStore : IDisposable
     private void ApplyStatusEvent(RunnerMonitorStatusEvent ev)
     {
         var targetSection = ResolveStatusSection(ev);
-        if (targetSection == MonitorSection.Scratchpad) return;
 
         bool hasTools = ev.State is "ok" or "paused";
-        _sectionStatuses[targetSection] = new SectionMonitorStatus(hasTools, ev.State, ev.Message);
+        var status = new SectionMonitorStatus(hasTools, ev.State, ev.Message);
+        // A sample follows every "ok" and raises the event itself, so a repeated "ok" stays silent. Any
+        // other status can be the last event for a while, and the inspector looks for an exited process on it.
+        bool notify = ev.State != "ok" || status != GetSectionStatus(targetSection);
+        _sectionStatuses[targetSection] = status;
 
         if (!hasTools
             && _pendingRefreshSection == targetSection
@@ -721,7 +648,10 @@ public sealed class SysinternalsMonitorStore : IDisposable
             UpdateSubscriptionState();
         }
 
-        TelemetryUpdated?.Invoke(this, EventArgs.Empty);
+        if (notify)
+        {
+            TelemetryUpdated?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     private static bool IsPartialProcessesStatusError(MonitorSection targetSection, RunnerMonitorStatusEvent ev)
@@ -747,10 +677,6 @@ public sealed class SysinternalsMonitorStore : IDisposable
             if (ev.Section.Equals("processes", StringComparison.OrdinalIgnoreCase))
             {
                 return MonitorSection.Processes;
-            }
-            if (ev.Section.Equals("scratchpad", StringComparison.OrdinalIgnoreCase))
-            {
-                return MonitorSection.Scratchpad;
             }
         }
 
@@ -824,8 +750,6 @@ public sealed class SysinternalsMonitorStore : IDisposable
             }
         }
 
-        // Add or mutate existing (Pid, Gen) rows in-place; maintain default PrivateKb-descending order
-        // via incremental Insert/Add (never Move/Reset) so TableViewSource stays on its O(1) incremental path.
         _newProcessRowsScratch.Clear();
         foreach (var dto in ev.Rows)
         {
@@ -834,6 +758,7 @@ public sealed class SysinternalsMonitorStore : IDisposable
 
             if (_processMap.TryGetValue(key, out var existing))
             {
+                existing.ElapsedSeconds = dto.ElapsedSeconds;
                 existing.Update(
                     dto.Name,
                     safeParent,
@@ -849,7 +774,7 @@ public sealed class SysinternalsMonitorStore : IDisposable
             }
             else
             {
-                var row = new LiveProcessRow { Pid = dto.Pid, Generation = dto.Gen };
+                var row = new LiveProcessRow { Pid = dto.Pid, Generation = dto.Gen, ElapsedSeconds = dto.ElapsedSeconds };
                 row.Update(
                     dto.Name,
                     safeParent,
@@ -891,8 +816,6 @@ public sealed class SysinternalsMonitorStore : IDisposable
             _newProcessRowsScratch.Clear();
         }
 
-        UpdateTopPrivateConsumersInPlace(ev.TopPrivateConsumers);
-
         if (ev.SystemCpuPercent is double measuredCpu)
         {
             if (TimeLabels.Count >= MaxTelemetryPoints)
@@ -908,64 +831,6 @@ public sealed class SysinternalsMonitorStore : IDisposable
         }
 
         TelemetryUpdated?.Invoke(this, EventArgs.Empty);
-    }
-
-    private void UpdateTopPrivateConsumersInPlace(List<RunnerMemoryBarDto> incoming)
-    {
-        int count = incoming.Count;
-        bool unchanged = count == TopProcessNames.Count && count == TopProcessMemoryMb.Count;
-        if (unchanged)
-        {
-            for (int i = 0; i < count; i++)
-            {
-                if (!string.Equals(TopProcessNames[i], incoming[i].Label, StringComparison.Ordinal)
-                    || Math.Abs(TopProcessMemoryMb[i] - incoming[i].ValueMb) > 1e-6)
-                {
-                    unchanged = false;
-                    break;
-                }
-            }
-        }
-
-        if (unchanged)
-        {
-            return;
-        }
-
-        var bars = new TelemetryBarItem[count];
-        for (int i = 0; i < count; i++)
-        {
-            bars[i] = new TelemetryBarItem(incoming[i].Label, incoming[i].ValueMb);
-        }
-        TopPrivateConsumers = bars;
-
-        int shared = Math.Min(TopProcessNames.Count, count);
-        for (int i = 0; i < shared; i++)
-        {
-            if (!string.Equals(TopProcessNames[i], incoming[i].Label, StringComparison.Ordinal))
-            {
-                TopProcessNames[i] = incoming[i].Label;
-            }
-            if (Math.Abs(TopProcessMemoryMb[i] - incoming[i].ValueMb) > 1e-6)
-            {
-                TopProcessMemoryMb[i] = incoming[i].ValueMb;
-            }
-        }
-
-        for (int i = shared; i < count; i++)
-        {
-            TopProcessNames.Add(incoming[i].Label);
-            TopProcessMemoryMb.Add(incoming[i].ValueMb);
-        }
-
-        while (TopProcessNames.Count > count)
-        {
-            TopProcessNames.RemoveAt(TopProcessNames.Count - 1);
-        }
-        while (TopProcessMemoryMb.Count > count)
-        {
-            TopProcessMemoryMb.RemoveAt(TopProcessMemoryMb.Count - 1);
-        }
     }
 
     private static int? ResolveAcyclicParent(

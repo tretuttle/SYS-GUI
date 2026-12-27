@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
@@ -21,7 +21,10 @@ use syshub_runner::pipe::{PipeClientConnection, PipeServer, PipeServerEvent};
 use syshub_runner::protocol::PROTOCOL_VERSION;
 use syshub_runner::supervise::{CancelSignal, Supervisor};
 use syshub_runner::tray::TrayHost;
-use syshub_runner::win32::{RunnerIdentity, from_wide_ptr, to_wide};
+use syshub_runner::win32::{
+    OwnedHandle, RunnerIdentity, from_wide_ptr, is_current_process_elevated, local_timestamp_hms,
+    to_wide,
+};
 
 struct ChildGuard(Option<std::process::Child>);
 
@@ -40,6 +43,18 @@ impl ChildGuard {
 
     fn wait(mut self) -> std::io::Result<std::process::ExitStatus> {
         self.0.take().expect("child").wait()
+    }
+
+    fn assert_quits_by_itself(mut self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Some(status) = self.try_wait().expect("try_wait") {
+                assert!(status.success(), "runner exit status: {status}");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the runner has no window and no tray icon, but it still runs");
     }
 }
 
@@ -102,7 +117,7 @@ fn runner_exe_path() -> PathBuf {
 
 fn spawn_fake_tools_runner(inst: &str) -> ChildGuard {
     let mut cmd = Command::new(runner_exe_path());
-    cmd.args(["--instance", inst, "--no-ui"]);
+    cmd.args(["--instance", inst, "--no-ui", "--no-tray"]);
     #[cfg(feature = "test-elevated-custom-dir")]
     {
         cmd.env("SYSHUB_TEST_ALLOW_ELEVATED_CUSTOM_DIR", "1");
@@ -120,6 +135,14 @@ fn fake_tool_exe_path() -> PathBuf {
         candidate.display()
     );
     candidate
+}
+
+fn skip_live_part(proof: &str, reason: &str) {
+    assert!(
+        std::env::var_os("SYSHUB_REQUIRE_LIVE_SUITE").is_none(),
+        "{proof} cannot run ({reason}), but SYSHUB_REQUIRE_LIVE_SUITE is set"
+    );
+    eprintln!("{proof}: skipped ({reason})");
 }
 
 fn unique_instance(tag: &str) -> String {
@@ -258,6 +281,128 @@ fn wait_for_event(
     }
 }
 
+fn install_fake_tools(dir: &Path, tools: &[&str], config: &str) {
+    fs::create_dir_all(dir).unwrap();
+    for tool in tools {
+        fs::copy(fake_tool_exe_path(), dir.join(format!("{tool}.exe"))).unwrap();
+    }
+    fs::write(dir.join("fake_config.txt"), config).unwrap();
+}
+
+fn start_fake_monitor(
+    inst: &str,
+    identity: &RunnerIdentity,
+    tools_dir: &Path,
+) -> (ChildGuard, PipeClientConnection) {
+    let runner = spawn_fake_tools_runner(inst);
+    let mut conn = connect_with_retry(&identity.pipe_name(), Duration::from_secs(8));
+    let hello = serde_json::json!({ "role": "client", "protocolVersion": PROTOCOL_VERSION });
+    let patch = serde_json::json!({
+        "customToolsDirectory": tools_dir.to_string_lossy(),
+        "autoAcceptEula": true
+    });
+    let processes = serde_json::json!({ "section": "processes", "paused": false });
+    for (id, msg_type, data) in [
+        (1, "hello", hello),
+        (2, "settings.patch", patch),
+        (3, "monitor.set", processes),
+    ] {
+        let reply = send_req_wait_reply(&mut conn, id, msg_type, data, &mut Vec::new());
+        assert_eq!(reply["ok"], true, "{msg_type}: {reply}");
+    }
+    (runner, conn)
+}
+
+fn monitor_labels(events: &[serde_json::Value]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|ev| {
+            let kind = ev["type"].as_str()?.strip_prefix("monitor.")?;
+            if kind != "status" {
+                return Some(kind.to_string());
+            }
+            let state = ev["data"]["state"].as_str()?;
+            Some(match ev["data"]["tool"].as_str() {
+                Some(tool) => format!("{state} {tool}"),
+                None => state.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn read_monitor_until(
+    conn: &mut PipeClientConnection,
+    events: &mut Vec<serde_json::Value>,
+    wanted: &str,
+) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let seen = monitor_labels(events);
+        if seen.iter().any(|label| label == wanted) {
+            return seen;
+        }
+        let rem = deadline.saturating_duration_since(Instant::now()).as_millis() as u32;
+        let ev = conn.read_json_line(rem);
+        events.push(ev.unwrap_or_else(|e| panic!("no {wanted:?} after {seen:?}: {e}")));
+    }
+}
+
+fn warm_up_monitor(conn: &mut PipeClientConnection, events: &mut Vec<serde_json::Value>) {
+    for tree_refreshed in [true, false, false] {
+        let frame = wait_for_event(conn, events, "monitor.processes", Duration::from_secs(60));
+        assert_eq!(frame["data"]["treeRefreshed"], tree_refreshed);
+    }
+}
+
+fn refresh_monitor(
+    conn: &mut PipeClientConnection,
+    id: u64,
+    events: &mut Vec<serde_json::Value>,
+) {
+    let reply = send_req_wait_reply(conn, id, "monitor.refresh", serde_json::json!({}), events);
+    assert_eq!(reply["ok"], true);
+}
+
+fn refresh_reads_tree(
+    conn: &mut PipeClientConnection,
+    id: u64,
+    events: &mut Vec<serde_json::Value>,
+) -> bool {
+    refresh_monitor(conn, id, events);
+    let frame = wait_for_event(conn, events, "monitor.processes", Duration::from_secs(60));
+    frame["data"]["treeRefreshed"].as_bool().unwrap()
+}
+
+fn wait_for_overlap(lock_dir: &Path) {
+    wait_until("pslist and pslist -t at once", Duration::from_secs(60), || {
+        locked_pslist_pids(lock_dir).len() == 2
+    });
+}
+
+fn pslist_runs(lock_dir: &Path) -> usize {
+    fs::read_to_string(lock_dir.join("runs.log")).map_or(0, |log| log.lines().count())
+}
+
+fn locked_pslist_pids(lock_dir: &Path) -> Vec<u32> {
+    fs::read_dir(lock_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            name.strip_prefix("active_")?.strip_suffix(".lock")?.parse().ok()
+        })
+        .collect()
+}
+
+fn wait_until(what: &str, timeout: Duration, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + timeout;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn supervise_fake_tool_utf16_flood_and_grandchild_pipe_drain() {
     let sup = Supervisor::new().expect("Supervisor::new");
@@ -342,7 +487,7 @@ fn pipe_survives_25_rapid_connect_drop_cycles_and_malformed_json() {
 
     let runner = ChildGuard::new(
         Command::new(runner_exe_path())
-            .args(["--instance", &inst, "--no-ui"])
+            .args(["--instance", &inst, "--no-ui", "--no-tray"])
             .spawn()
             .expect("spawn runner"),
     );
@@ -377,7 +522,6 @@ fn pipe_survives_25_rapid_connect_drop_cycles_and_malformed_json() {
     assert_eq!(hello["ok"], true);
     assert_eq!(hello["data"]["protocolVersion"], PROTOCOL_VERSION);
 
-    eprintln!("PIPE_RESILIENCE_PROOF: 25_connect_drops=ok malformed_json_flushed=ok healthy_hello=ok");
 
     let _ = send_req_wait_reply(&mut conn, 2, "app.quit", serde_json::json!({}), &mut events);
     drop(conn);
@@ -394,7 +538,7 @@ fn wm_close_terminates_runner_cleanly_within_2s() {
 
     let mut runner = ChildGuard::new(
         Command::new(runner_exe_path())
-            .args(["--instance", &inst, "--no-ui"])
+            .args(["--instance", &inst, "--no-ui", "--no-tray"])
             .spawn()
             .expect("spawn runner"),
     );
@@ -639,13 +783,282 @@ fn interrupting_psinfo_recovers_hardware_and_hello_caches_it() {
     assert_eq!(h2["data"]["hardware"]["logicalCores"], 8);
     assert_eq!(h2["data"]["acquireActive"], false);
 
-    eprintln!("PSINFO_RECOVERY_AND_HELLO_CACHE_PROOF: recovered_mb=32768 cached_in_hello=true section_null_stop=ok");
 
     let _ = send_req_wait_reply(&mut conn2, 2, "app.quit", serde_json::json!({}), &mut events2);
     drop(conn2);
     drop(conn);
     let st = runner.wait().expect("wait runner");
     assert!(st.success());
+}
+
+#[test]
+fn pslist_over_five_seconds_still_yields_rows_and_a_cancel_kills_it() {
+    let inst = unique_instance("slowpslist");
+    let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+    let _app_guard = TempPathGuard::new(identity.app_data_dir());
+    let tools = TempPathGuard::new(std::env::temp_dir().join(format!("syshub-slowpslist-{inst}")));
+    let locks = tools.path().join("locks");
+    install_fake_tools(
+        tools.path(),
+        &["pslist", "tcpvcon"],
+        &format!("sleep_ms=6000\nlock_dir={}\n", locks.display()),
+    );
+
+    let (runner, mut conn) = start_fake_monitor(&inst, &identity, tools.path());
+    let mut events = Vec::new();
+    let frame =
+        wait_for_event(&mut conn, &mut events, "monitor.processes", Duration::from_secs(60));
+    assert!(!frame["data"]["rows"].as_array().unwrap().is_empty());
+    assert_eq!(frame["data"]["treeRefreshed"], true, "pslist -t needs the longer limit too");
+    assert!(
+        !events.iter().any(|e| e["data"]["state"] == "error"),
+        "a 6 s pslist is slow, not broken: {events:?}"
+    );
+
+    wait_until("the next pslist", Duration::from_secs(30), || {
+        !locked_pslist_pids(&locks).is_empty()
+    });
+    let in_flight = locked_pslist_pids(&locks);
+    let connections = serde_json::json!({ "section": "connections", "paused": false });
+    let _ = send_req_wait_reply(&mut conn, 4, "monitor.set", connections, &mut events);
+    wait_for_event(&mut conn, &mut events, "monitor.endpoints", Duration::from_secs(30));
+    assert_eq!(locked_pslist_pids(&locks), in_flight, "pslist finished instead of being killed");
+    assert!(!in_flight.iter().any(|&pid| is_pid_alive(pid)), "{in_flight:?} outlived the cancel");
+
+    let _ = send_req_wait_reply(&mut conn, 5, "app.quit", serde_json::json!({}), &mut events);
+    drop(conn);
+    assert!(runner.wait().unwrap().success());
+}
+
+#[test]
+fn hung_pslist_on_a_paused_refresh_does_not_cost_the_next_refresh_its_frame() {
+    let inst = unique_instance("pausedhang");
+    let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+    let _app_guard = TempPathGuard::new(identity.app_data_dir());
+    let tools = TempPathGuard::new(std::env::temp_dir().join(format!("syshub-pausedhang-{inst}")));
+    let locks = tools.path().join("locks");
+    let configure = |config: &str| fs::write(tools.path().join("fake_config.txt"), config).unwrap();
+    install_fake_tools(tools.path(), &["pslist"], "sleep_ms=60000\n");
+
+    let (runner, mut conn) = start_fake_monitor(&inst, &identity, tools.path());
+    let mut events = Vec::new();
+    let paused = serde_json::json!({ "section": "processes", "paused": true });
+    let _ = send_req_wait_reply(&mut conn, 4, "monitor.set", paused, &mut events);
+    read_monitor_until(&mut conn, &mut events, "paused");
+
+    configure(&format!("sleep_ms=60000\nlock_dir={}\n", locks.display()));
+    events.clear();
+    refresh_monitor(&mut conn, 5, &mut events);
+    wait_until("the hung pslist", Duration::from_secs(30), || {
+        !locked_pslist_pids(&locks).is_empty()
+    });
+    configure("sleep_ms=0\n");
+    refresh_monitor(&mut conn, 6, &mut events);
+    let order = read_monitor_until(&mut conn, &mut events, "processes");
+    let failed = "error pslist".to_string();
+    assert!(!order.contains(&failed), "the client drops a frame after an error: {order:?}");
+    read_monitor_until(&mut conn, &mut events, "paused");
+
+    configure("stdout=unparseable\n");
+    events.clear();
+    refresh_monitor(&mut conn, 7, &mut events);
+    let order = read_monitor_until(&mut conn, &mut events, "error pslist");
+    assert_eq!(order, ["error pslist"], "with no newer refresh, the error is the answer");
+
+    let _ = send_req_wait_reply(&mut conn, 8, "app.quit", serde_json::json!({}), &mut events);
+    drop(conn);
+    assert!(runner.wait().unwrap().success());
+}
+
+#[test]
+fn slow_first_sample_is_followed_up_at_once_and_the_next_one_backs_off() {
+    let inst = unique_instance("followup");
+    let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+    let _app_guard = TempPathGuard::new(identity.app_data_dir());
+    let tools = TempPathGuard::new(std::env::temp_dir().join(format!("syshub-followup-{inst}")));
+    let (old_tools, new_tools) = (tools.path().join("old"), tools.path().join("new"));
+    install_fake_tools(&old_tools, &["pslist"], "sleep_ms=1500\n");
+    install_fake_tools(&new_tools, &["pslist"], "sleep_ms=1500\n");
+
+    let (runner, mut conn) = start_fake_monitor(&inst, &identity, &old_tools);
+    let mut events = Vec::new();
+    let mut frames = Vec::new();
+    while frames.len() < 5 {
+        if frames.len() == 3 {
+            let patch = serde_json::json!({ "customToolsDirectory": new_tools.to_string_lossy() });
+            let reply = send_req_wait_reply(&mut conn, 4, "settings.patch", patch, &mut events);
+            assert_eq!(reply["ok"], true);
+        }
+        let limit = Duration::from_secs(60);
+        frames.push(wait_for_event(&mut conn, &mut events, "monitor.processes", limit));
+    }
+    let system_elapsed = |frame: usize| {
+        let rows = frames[frame]["data"]["rows"].as_array().unwrap();
+        rows.iter().find(|r| r["pid"] == 4).unwrap()["elapsedSeconds"].as_f64().unwrap()
+    };
+    let gap_after = |frame: usize| {
+        (system_elapsed(frame + 1) - system_elapsed(frame)).rem_euclid(3600.0)
+    };
+    for first in [0, 3] {
+        let gap = gap_after(first);
+        assert!(gap < 8.0, "pslist -t, a 5 s wait and pslist take 8 s: {gap} after frame {first}");
+    }
+    assert!(gap_after(1) >= 6.0, "a slow second sample must back off for 5 s: {}", gap_after(1));
+    let clock_restarted = system_elapsed(1) < system_elapsed(0);
+    assert!(
+        clock_restarted || frames[1]["data"]["systemCpuPercent"].is_number(),
+        "the second frame must carry the first CPU numbers"
+    );
+
+    let _ = send_req_wait_reply(&mut conn, 5, "app.quit", serde_json::json!({}), &mut events);
+    drop(conn);
+    assert!(runner.wait().unwrap().success());
+}
+
+#[test]
+fn first_sample_runs_pslist_beside_psinfo_and_reports_hardware_first() {
+    let inst = unique_instance("overlap");
+    let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+    let _app_guard = TempPathGuard::new(identity.app_data_dir());
+    let tools = TempPathGuard::new(std::env::temp_dir().join(format!("syshub-overlap-{inst}")));
+    let locks = tools.path().join("locks");
+    install_fake_tools(
+        tools.path(),
+        &["psinfo", "pslist"],
+        &format!("psinfo_first_sleep_ms=6000\nlock_dir={}\n", locks.display()),
+    );
+
+    let (runner, mut conn) = start_fake_monitor(&inst, &identity, tools.path());
+    let mut events = Vec::new();
+    wait_until("pslist and pslist -t", Duration::from_secs(30), || pslist_runs(&locks) == 2);
+    while let Ok(ev) = conn.read_json_line(100) {
+        events.push(ev);
+    }
+    let early = monitor_labels(&events);
+    assert!(early.is_empty(), "both pslist runs must fit into psinfo's 6 s sleep: {early:?}");
+
+    let order = read_monitor_until(&mut conn, &mut events, "processes");
+    assert_eq!(order, ["hardware", "ok", "processes"]);
+    let frame = &events.last().unwrap()["data"];
+    assert_eq!(frame["physicalMemoryGb"], 32.0);
+    assert_eq!(frame["treeRefreshed"], true);
+    let sample_ms = frame["sampleDurationMs"].as_u64().unwrap();
+    assert!(sample_ms < 6000, "psinfo's sleep must stay out of sampleDurationMs: {sample_ms}");
+
+    events.clear();
+    let order = read_monitor_until(&mut conn, &mut events, "processes");
+    assert_eq!(order, ["ok", "processes"]);
+    let psinfo_calls = fs::read_to_string(tools.path().join("psinfo_calls.txt")).unwrap();
+    assert_eq!(psinfo_calls, "1", "a loaded psinfo must not run again");
+
+    let _ = send_req_wait_reply(&mut conn, 4, "app.quit", serde_json::json!({}), &mut events);
+    drop(conn);
+    assert!(runner.wait().unwrap().success());
+}
+
+#[test]
+fn hung_psinfo_is_reported_first_and_the_frame_keeps_the_time_of_its_data() {
+    let inst = unique_instance("psinfohung");
+    let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+    let _app_guard = TempPathGuard::new(identity.app_data_dir());
+    let tools = TempPathGuard::new(std::env::temp_dir().join(format!("syshub-psinfohung-{inst}")));
+    install_fake_tools(tools.path(), &["psinfo", "pslist"], "psinfo_first_sleep_ms=12000\n");
+
+    let (runner, mut conn) = start_fake_monitor(&inst, &identity, tools.path());
+    let mut events = Vec::new();
+    let order = read_monitor_until(&mut conn, &mut events, "processes");
+    let received_at = local_timestamp_hms();
+    assert_eq!(order, ["error PsInfo", "processes"]);
+
+    let stamp = events.last().unwrap()["data"]["timestamp"].as_str().unwrap();
+    let second_of_day =
+        |hms: &str| hms.split(':').fold(0, |total, part| total * 60 + part.parse::<i64>().unwrap());
+    let age = (second_of_day(&received_at) - second_of_day(stamp)).rem_euclid(86_400);
+    assert!(age >= 5, "pslist ended 10 s before psinfo, but the frame looks {age} s old");
+
+    let _ = send_req_wait_reply(&mut conn, 4, "app.quit", serde_json::json!({}), &mut events);
+    drop(conn);
+    assert!(runner.wait().unwrap().success());
+}
+
+#[test]
+fn pslist_failure_beside_psinfo_is_reported_after_hardware() {
+    let inst = unique_instance("pslistbad");
+    let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+    let _app_guard = TempPathGuard::new(identity.app_data_dir());
+    let tools = TempPathGuard::new(std::env::temp_dir().join(format!("syshub-pslistbad-{inst}")));
+    let locks = tools.path().join("locks");
+    let lock_dir = format!("lock_dir={}\n", locks.display());
+    install_fake_tools(
+        tools.path(),
+        &["psinfo", "pslist"],
+        &format!("psinfo_first_sleep_ms=6000\nstdout=unparseable\n{lock_dir}"),
+    );
+
+    let (runner, mut conn) = start_fake_monitor(&inst, &identity, tools.path());
+    let mut events = Vec::new();
+    wait_until("pslist", Duration::from_secs(30), || pslist_runs(&locks) == 1);
+    while let Ok(ev) = conn.read_json_line(100) {
+        events.push(ev);
+    }
+    let early = monitor_labels(&events);
+    assert!(early.is_empty(), "pslist must run during psinfo's 6 s sleep: {early:?}");
+    let order = read_monitor_until(&mut conn, &mut events, "error pslist");
+    assert_eq!(order, ["hardware", "error pslist"]);
+    let runs_log = fs::read_to_string(locks.join("runs.log")).unwrap();
+    assert!(!runs_log.contains("\"-t\""), "a broken pslist must not start pslist -t: {runs_log}");
+
+    fs::write(tools.path().join("fake_config.txt"), lock_dir).unwrap();
+    events.clear();
+    let order = read_monitor_until(&mut conn, &mut events, "processes");
+    assert!(!order.contains(&"hardware".to_string()), "psinfo already succeeded: {order:?}");
+    let frame = &events.last().unwrap()["data"];
+    assert_eq!(frame["treeRefreshed"], true);
+    assert_eq!(frame["physicalMemoryGb"], 32.0);
+
+    let _ = send_req_wait_reply(&mut conn, 4, "app.quit", serde_json::json!({}), &mut events);
+    drop(conn);
+    assert!(runner.wait().unwrap().success());
+}
+
+#[test]
+fn leaving_processes_kills_psinfo_and_pslist_in_flight() {
+    let inst = unique_instance("cancelboth");
+    let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+    let _app_guard = TempPathGuard::new(identity.app_data_dir());
+    let tools = TempPathGuard::new(std::env::temp_dir().join(format!("syshub-cancelboth-{inst}")));
+    let locks = tools.path().join("locks");
+    let psinfo_calls = tools.path().join("psinfo_calls.txt");
+    install_fake_tools(
+        tools.path(),
+        &["psinfo", "pslist", "tcpvcon"],
+        &format!("sleep_ms=9000\npsinfo_first_sleep_ms=9000\nlock_dir={}\n", locks.display()),
+    );
+
+    let (runner, mut conn) = start_fake_monitor(&inst, &identity, tools.path());
+    let mut events = Vec::new();
+    wait_until("psinfo and pslist at once", Duration::from_secs(30), || {
+        psinfo_calls.is_file() && !locked_pslist_pids(&locks).is_empty()
+    });
+    let in_flight = locked_pslist_pids(&locks);
+    let connections = serde_json::json!({ "section": "connections", "paused": false });
+    let _ = send_req_wait_reply(&mut conn, 4, "monitor.set", connections, &mut events);
+    let order = read_monitor_until(&mut conn, &mut events, "endpoints");
+    assert_eq!(order, ["ok", "endpoints"], "a cancelled sample must report nothing");
+    assert_eq!(locked_pslist_pids(&locks), in_flight, "pslist finished instead of being killed");
+    assert!(!in_flight.iter().any(|&pid| is_pid_alive(pid)), "{in_flight:?} outlived the cancel");
+
+    fs::write(tools.path().join("fake_config.txt"), "sleep_ms=0\n").unwrap();
+    events.clear();
+    let processes = serde_json::json!({ "section": "processes", "paused": false });
+    let _ = send_req_wait_reply(&mut conn, 5, "monitor.set", processes, &mut events);
+    let order = read_monitor_until(&mut conn, &mut events, "processes");
+    assert!(order.ends_with(&["hardware", "ok", "processes"].map(String::from)), "{order:?}");
+    assert_eq!(fs::read_to_string(&psinfo_calls).unwrap(), "2", "a cancelled psinfo runs again");
+
+    let _ = send_req_wait_reply(&mut conn, 6, "app.quit", serde_json::json!({}), &mut events);
+    drop(conn);
+    assert!(runner.wait().unwrap().success());
 }
 
 #[test]
@@ -733,7 +1146,6 @@ fn duplicate_run_id_rejected_busy_and_cancel_emits_single_exit() {
     assert_eq!(exit_ev2["data"]["runId"], "dup-run");
     assert_eq!(exit_ev2["data"]["exitCode"], 0);
 
-    eprintln!("RUN_BUSY_AND_CANCEL_PROOF: duplicate_code=busy single_cancel_exit=true reuse_after_exit=ok");
 
     let _ = send_req_wait_reply(&mut conn, 7, "app.quit", serde_json::json!({}), &mut events);
     drop(conn);
@@ -750,7 +1162,7 @@ fn live_protocol_smoke_and_ui_role_pid_enforcement() {
 
     let runner = ChildGuard::new(
         Command::new(runner_exe_path())
-            .args(["--instance", &inst, "--no-ui"])
+            .args(["--instance", &inst, "--no-ui", "--no-tray"])
             .spawn()
             .expect("spawn SysHub runner"),
     );
@@ -1031,6 +1443,146 @@ fn single_flight_proof_with_slow_3s_fake_sampler() {
 }
 
 #[test]
+fn warm_tree_tick_runs_both_pslist_queries_at_once_and_a_cancel_kills_both() {
+    let inst = unique_instance("warmtree");
+    let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+    let _app_guard = TempPathGuard::new(identity.app_data_dir());
+    let tools = TempPathGuard::new(std::env::temp_dir().join(format!("syshub-warmtree-{inst}")));
+    let config = tools.path().join("fake_config.txt");
+    install_fake_tools(tools.path(), &["pslist", "tcpvcon"], "sleep_ms=0\n");
+
+    let (runner, mut conn) = start_fake_monitor(&inst, &identity, tools.path());
+    let mut events = Vec::new();
+    warm_up_monitor(&mut conn, &mut events);
+
+    let locks = tools.path().join("overlapped");
+    fs::write(&config, format!("sleep_ms=3000\nlock_dir={}\n", locks.display())).unwrap();
+    refresh_monitor(&mut conn, 4, &mut events);
+    wait_for_overlap(&locks);
+    let frame =
+        wait_for_event(&mut conn, &mut events, "monitor.processes", Duration::from_secs(60));
+    assert_eq!(frame["data"]["treeRefreshed"], true);
+    let sample_ms = frame["data"]["sampleDurationMs"].as_u64().unwrap();
+    assert!(sample_ms < 6000, "one after the other, two 3 s queries take 6 s: {sample_ms}");
+
+    fs::write(&config, "sleep_ms=0\n").unwrap();
+    for id in [5, 6] {
+        assert!(!refresh_reads_tree(&mut conn, id, &mut events));
+    }
+    let locks = tools.path().join("cancelled");
+    fs::write(&config, format!("sleep_ms=12000\nlock_dir={}\n", locks.display())).unwrap();
+    refresh_monitor(&mut conn, 7, &mut events);
+    wait_for_overlap(&locks);
+    let in_flight = locked_pslist_pids(&locks);
+    events.clear();
+    let connections = serde_json::json!({ "section": "connections", "paused": false });
+    let _ = send_req_wait_reply(&mut conn, 8, "monitor.set", connections, &mut events);
+    let order = read_monitor_until(&mut conn, &mut events, "endpoints");
+    assert_eq!(order, ["ok", "endpoints"], "a cancelled sample must report nothing");
+    assert_eq!(locked_pslist_pids(&locks).len(), 2, "a query finished instead of being killed");
+    assert!(!in_flight.iter().any(|&pid| is_pid_alive(pid)), "{in_flight:?} outlived the cancel");
+
+    let _ = send_req_wait_reply(&mut conn, 9, "app.quit", serde_json::json!({}), &mut events);
+    drop(conn);
+    assert!(runner.wait().unwrap().success());
+}
+
+#[test]
+fn failed_overlap_is_not_repeated_until_the_tools_change() {
+    let inst = unique_instance("overlapban");
+    let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+    let _app_guard = TempPathGuard::new(identity.app_data_dir());
+    let root = TempPathGuard::new(std::env::temp_dir().join(format!("syshub-overlapban-{inst}")));
+    let (old_tools, new_tools) = (root.path().join("old"), root.path().join("new"));
+    install_fake_tools(&old_tools, &["pslist"], "sleep_ms=0\n");
+    install_fake_tools(&new_tools, &["pslist"], "sleep_ms=0\n");
+    let configure = |tools: &Path, options: &str, locks: &Path| {
+        let config = format!("{options}\nlock_dir={}\n", locks.display());
+        fs::write(tools.join("fake_config.txt"), config).unwrap();
+    };
+
+    let (runner, mut conn) = start_fake_monitor(&inst, &identity, &old_tools);
+    let mut events = Vec::new();
+    warm_up_monitor(&mut conn, &mut events);
+
+    let locks = root.path().join("pslist_fails");
+    configure(&old_tools, "sleep_ms=1500\nstdout=unparseable", &locks);
+    events.clear();
+    refresh_monitor(&mut conn, 4, &mut events);
+    wait_for_overlap(&locks);
+    let order = read_monitor_until(&mut conn, &mut events, "error pslist");
+    assert_eq!(order, ["error pslist"]);
+
+    let locks = root.path().join("after_pslist_failed");
+    configure(&old_tools, "sleep_ms=500", &locks);
+    let trees = [5, 6, 7, 8].map(|id| refresh_reads_tree(&mut conn, id, &mut events));
+    assert_eq!(trees, [true, false, false, true]);
+    let peak = fs::read_to_string(locks.join("peak.txt")).unwrap();
+    assert_eq!(peak, "1", "a success must not bring the overlap back");
+
+    let patch = serde_json::json!({ "customToolsDirectory": new_tools.to_string_lossy() });
+    let reply = send_req_wait_reply(&mut conn, 9, "settings.patch", patch, &mut events);
+    assert_eq!(reply["ok"], true);
+    for _ in 0..2 {
+        let frame =
+            wait_for_event(&mut conn, &mut events, "monitor.processes", Duration::from_secs(60));
+        assert_eq!(frame["data"]["treeRefreshed"], false);
+    }
+    let trees = [10, 11, 12].map(|id| refresh_reads_tree(&mut conn, id, &mut events));
+    assert_eq!(trees, [true, false, false]);
+
+    let locks = root.path().join("tree_fails");
+    configure(&new_tools, "sleep_ms=1500\ntree_exit_code=3", &locks);
+    events.clear();
+    refresh_monitor(&mut conn, 13, &mut events);
+    wait_for_overlap(&locks);
+    let order = read_monitor_until(&mut conn, &mut events, "processes");
+    assert_eq!(order, ["error pslist -t", "processes"], "a failed tree must not cost the rows");
+
+    let locks = root.path().join("after_tree_failed");
+    configure(&new_tools, "sleep_ms=500", &locks);
+    events.clear();
+    let trees = [14, 15, 16].map(|id| refresh_reads_tree(&mut conn, id, &mut events));
+    assert_eq!(trees, [false, false, true]);
+    let peak = fs::read_to_string(locks.join("peak.txt")).unwrap();
+    assert_eq!(peak, "1", "a failed pslist -t must end the overlap too");
+
+    let _ = send_req_wait_reply(&mut conn, 17, "app.quit", serde_json::json!({}), &mut events);
+    drop(conn);
+    assert!(runner.wait().unwrap().success());
+}
+
+#[test]
+fn paused_refresh_runs_pslist_before_its_tree_query() {
+    let inst = unique_instance("pausedtree");
+    let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+    let _app_guard = TempPathGuard::new(identity.app_data_dir());
+    let tools = TempPathGuard::new(std::env::temp_dir().join(format!("syshub-pausedtree-{inst}")));
+    let locks = tools.path().join("locks");
+    install_fake_tools(tools.path(), &["pslist"], "sleep_ms=0\n");
+
+    let (runner, mut conn) = start_fake_monitor(&inst, &identity, tools.path());
+    let mut events = Vec::new();
+    warm_up_monitor(&mut conn, &mut events);
+    let paused = serde_json::json!({ "section": "processes", "paused": true });
+    let _ = send_req_wait_reply(&mut conn, 4, "monitor.set", paused, &mut events);
+    read_monitor_until(&mut conn, &mut events, "paused");
+
+    let config = format!("sleep_ms=1000\nstdout=unparseable\nlock_dir={}\n", locks.display());
+    fs::write(tools.path().join("fake_config.txt"), config).unwrap();
+    events.clear();
+    refresh_monitor(&mut conn, 5, &mut events);
+    let order = read_monitor_until(&mut conn, &mut events, "error pslist");
+    assert_eq!(order, ["error pslist"]);
+    let runs_log = fs::read_to_string(locks.join("runs.log")).unwrap();
+    assert!(!runs_log.contains("\"-t\""), "a failed pslist must come before pslist -t: {runs_log}");
+
+    let _ = send_req_wait_reply(&mut conn, 6, "app.quit", serde_json::json!({}), &mut events);
+    drop(conn);
+    assert!(runner.wait().unwrap().success());
+}
+
+#[test]
 fn zero_orphan_hard_kill_proof_kills_cli_tree_preserves_detached_gui() {
     let inst = unique_instance("orphans");
     let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
@@ -1171,7 +1723,7 @@ fn single_instance_ten_simultaneous_launches_leaves_one_survivor() {
     let mut children: Vec<std::process::Child> = (0..10)
         .map(|_| {
             Command::new(&exe)
-                .args(["--instance", &inst, "--no-ui"])
+                .args(["--instance", &inst, "--no-ui", "--no-tray"])
                 .spawn()
                 .expect("spawn concurrent SysHub")
         })
@@ -1236,8 +1788,13 @@ fn single_instance_ten_simultaneous_launches_leaves_one_survivor() {
 
 #[test]
 fn tray_taskbar_created_readds_icon_successfully() {
+    if std::env::var_os("SYSHUB_TEST_TRAY").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        eprintln!("tray_taskbar_created_readds_icon_successfully: skipped (SYSHUB_TEST_TRAY != 1)");
+        return;
+    }
+
     let (tx, _rx) = mpsc::channel();
-    let mut tray = TrayHost::start(&unique_instance("traytest"), false, Vec::new(), tx)
+    let mut tray = TrayHost::start(&unique_instance("traytest"), false, true, Vec::new(), tx)
         .expect("TrayHost::start");
 
     let diag = tray.diagnostics().clone();
@@ -1248,6 +1805,14 @@ fn tray_taskbar_created_readds_icon_successfully() {
         diag.last_add_ok.load(Ordering::SeqCst),
         "initial NIM_ADD failed"
     );
+
+    tray.notify_error("Could not start tool", "Simulated tray failure.");
+    let notify_deadline = Instant::now() + Duration::from_secs(3);
+    while diag.notify_count.load(Ordering::SeqCst) < 1 && Instant::now() < notify_deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(diag.notify_count.load(Ordering::SeqCst), 1);
+    assert!(diag.last_notify_ok.load(Ordering::SeqCst));
 
     unsafe {
         PostMessageW(diag.hwnd_raw as HWND, diag.taskbar_created_msg, 0, 0);
@@ -1283,7 +1848,7 @@ fn delayed_reader_300ms_receives_final_replies_on_malformed_oversize_and_quit() 
 
     let runner = ChildGuard::new(
         Command::new(runner_exe_path())
-            .args(["--instance", &inst, "--no-ui"])
+            .args(["--instance", &inst, "--no-ui", "--no-tray"])
             .spawn()
             .expect("spawn SysHub runner"),
     );
@@ -1361,7 +1926,6 @@ fn delayed_reader_300ms_receives_final_replies_on_malformed_oversize_and_quit() 
     let st = runner.wait().expect("wait runner");
     assert!(st.success(), "runner exit status: {st}");
 
-    eprintln!("DELAYED_FLUSH_300MS_PROOF: invalid_json=ok frame_too_large=ok app_quit=ok");
 }
 
 #[test]
@@ -1390,6 +1954,7 @@ fn cold_start_open_target_forwarded_to_ui_exe() {
             .args([
                 "--instance",
                 &inst,
+                "--no-tray",
                 "--open-target",
                 "monitor",
                 "--ui-exe",
@@ -1426,26 +1991,438 @@ fn cold_start_open_target_forwarded_to_ui_exe() {
         "missing --open-target monitor in captured UI args: {captured:?}"
     );
 
-    let mut conn = connect_with_retry(&identity.pipe_name(), Duration::from_secs(5));
-    let mut events = Vec::new();
-    let h = send_req_wait_reply(
-        &mut conn,
-        1,
-        "hello",
-        serde_json::json!({ "role": "activator", "protocolVersion": PROTOCOL_VERSION }),
-        &mut events,
-    );
-    assert_eq!(h["ok"], true);
-    let q = send_req_wait_reply(&mut conn, 2, "app.quit", serde_json::json!({}), &mut events);
-    assert_eq!(q["ok"], true);
-    drop(conn);
-
-    let st = runner.wait().expect("wait runner");
-    assert!(st.success(), "runner exit status: {st}");
+    runner.assert_quits_by_itself();
 
     eprintln!(
         "COLD_START_OPEN_TARGET_PROOF: runner_pid={runner_pid} ui_args={captured:?}"
     );
+}
+
+fn wait_for<T>(timeout: Duration, mut probe: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let found = probe();
+        if found.is_some() || Instant::now() >= deadline {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn ui_children_of(runner_pid: u32) -> Vec<u32> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let snapshot = OwnedHandle::new(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })
+        .expect("process snapshot");
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut found = Vec::new();
+    let mut more = unsafe { Process32FirstW(snapshot.raw(), &mut entry) };
+    while more != 0 {
+        // Windows reuses PIDs, so a stale process can name this runner's PID as its parent.
+        let image = unsafe { from_wide_ptr(entry.szExeFile.as_ptr()) };
+        if entry.th32ParentProcessID == runner_pid && image.eq_ignore_ascii_case("SysHub.UI.exe") {
+            found.push(entry.th32ProcessID);
+        }
+        more = unsafe { Process32NextW(snapshot.raw(), &mut entry) };
+    }
+    found
+}
+
+fn open_process(pid: u32) -> Option<(u32, OwnedHandle)> {
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    OwnedHandle::new(raw).map(|process| (pid, process))
+}
+
+fn command_line_of(process: &OwnedHandle) -> String {
+    use windows_sys::Win32::Foundation::{HANDLE, UNICODE_STRING};
+
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(
+            process: HANDLE,
+            class: i32,
+            info: *mut std::ffi::c_void,
+            len: u32,
+            written: *mut u32,
+        ) -> i32;
+    }
+    const PROCESS_COMMAND_LINE_INFORMATION: i32 = 60;
+
+    // The text follows the UNICODE_STRING that points to it. `u64` aligns both.
+    let mut buf = vec![0u64; 8192];
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.raw(),
+            PROCESS_COMMAND_LINE_INFORMATION,
+            buf.as_mut_ptr().cast(),
+            std::mem::size_of_val(buf.as_slice()) as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, 0, "NtQueryInformationProcess: {status:#x}");
+    unsafe {
+        let text = &*buf.as_ptr().cast::<UNICODE_STRING>();
+        let units = std::slice::from_raw_parts(text.Buffer, usize::from(text.Length) / 2);
+        String::from_utf16_lossy(units)
+    }
+}
+
+struct ReadHold {
+    file: fs::File,
+    oplock: *mut windows_sys::Win32::System::IO::OVERLAPPED,
+}
+
+impl ReadHold {
+    fn on(path: &std::path::Path) -> Self {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, GetLastError};
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+
+        const FSCTL_REQUEST_BATCH_OPLOCK: u32 = 0x0009_0008;
+
+        wait_for(Duration::from_secs(10), || {
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_OVERLAPPED)
+                .open(path)
+                .unwrap();
+            // The kernel writes to it when the oplock ends, which can be after the hold is dropped.
+            let oplock = Box::into_raw(Box::new(unsafe { std::mem::zeroed() }));
+            let granted = unsafe {
+                DeviceIoControl(
+                    file.as_raw_handle(),
+                    FSCTL_REQUEST_BATCH_OPLOCK,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    oplock,
+                ) == 0
+                    && GetLastError() == ERROR_IO_PENDING
+            };
+            granted.then_some(Self { file, oplock })
+        })
+        .expect("oplock on the held file")
+    }
+
+    /// The oplock request completes when another open of the file starts to wait for this handle.
+    fn has_blocked_a_read(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::IO::GetOverlappedResult;
+
+        let mut bytes = 0;
+        unsafe { GetOverlappedResult(self.file.as_raw_handle(), self.oplock, &mut bytes, 0) != 0 }
+    }
+}
+
+struct ColdStart {
+    inst: String,
+    identity: RunnerIdentity,
+    dir: TempPathGuard,
+    _app_guard: TempPathGuard,
+    fake_ui: PathBuf,
+    tool: PathBuf,
+    ready_signal: PathBuf,
+    hello_done: PathBuf,
+    log_file: PathBuf,
+}
+
+impl ColdStart {
+    fn new(tag: &str) -> Self {
+        let inst = unique_instance(tag);
+        let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+        let app_guard = TempPathGuard::new(identity.app_data_dir());
+        let dir = TempPathGuard::new(std::env::temp_dir().join(format!("syshub-{inst}")));
+        let tools = dir.path().join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        fs::create_dir_all(identity.app_data_dir()).unwrap();
+        fs::write(
+            identity.app_data_dir().join("settings.json"),
+            serde_json::json!({ "customToolsDirectory": tools }).to_string(),
+        )
+        .unwrap();
+
+        let fake_ui = dir.path().join("SysHub.UI.exe");
+        let tool = tools.join("pslist.exe");
+        fs::copy(fake_tool_exe_path(), &fake_ui).unwrap();
+        fs::copy(fake_tool_exe_path(), &tool).unwrap();
+        let [ready_signal, hello_done, log_file] =
+            ["ready.flag", "hello.flag", "handshake.log"].map(|name| dir.path().join(name));
+        Self {
+            inst,
+            identity,
+            dir,
+            _app_guard: app_guard,
+            fake_ui,
+            tool,
+            ready_signal,
+            hello_done,
+            log_file,
+        }
+    }
+
+    fn enable_ui_handshake(&self) -> PathBuf {
+        let config = self.dir.path().join("fake_ui_handshake.txt");
+        fs::write(
+            &config,
+            format!(
+                "{}\n{}\n{}\n",
+                self.ready_signal.display(),
+                self.hello_done.display(),
+                self.log_file.display()
+            ),
+        )
+        .unwrap();
+        config
+    }
+
+    fn spawn_runner(&self, extra_args: &[&str]) -> ChildGuard {
+        let mut cmd = Command::new(runner_exe_path());
+        cmd.args([
+            "--instance",
+            &self.inst,
+            "--no-tray",
+            "--ui-exe",
+            &self.fake_ui.to_string_lossy(),
+        ]);
+        cmd.args(extra_args);
+        #[cfg(feature = "test-elevated-custom-dir")]
+        {
+            cmd.env("SYSHUB_TEST_ALLOW_ELEVATED_CUSTOM_DIR", "1");
+        }
+        ChildGuard::new(cmd.spawn().expect("spawn runner"))
+    }
+
+    fn assert_pipe_is_absent(&self) {
+        assert_eq!(
+            PipeClientConnection::connect(&self.identity.pipe_name(), 0).err(),
+            Some(windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND),
+            "the runner opened its pipe although discovery was held"
+        );
+    }
+
+    fn wait_for_ui_log(&self) -> String {
+        wait_for(Duration::from_secs(10), || {
+            fs::read_to_string(&self.log_file)
+                .ok()
+                .filter(|text| text.ends_with('\n'))
+        })
+        .expect("fake UI did not write handshake log")
+    }
+
+    fn assert_ui_got_the_full_catalog(&self) {
+        let log_text = self.wait_for_ui_log();
+        let hello: serde_json::Value = log_text
+            .lines()
+            .find_map(|line| line.strip_prefix("HELLO_REPLY:"))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .unwrap_or_else(|| panic!("fake UI got no hello reply:\n{log_text}"));
+        assert_eq!(hello["ok"], true, "ui hello was rejected: {hello}");
+        assert_eq!(hello["data"]["role"], "ui");
+        let found: Vec<&str> = hello["data"]["catalog"]["tools"]
+            .as_array()
+            .expect("catalog in ui hello")
+            .iter()
+            .filter_map(|t| t["id"].as_str())
+            .collect();
+        assert_eq!(found, ["pslist"]);
+    }
+}
+
+#[test]
+fn cold_start_ui_process_starts_during_discovery_and_dies_with_a_failed_startup() {
+    for startup_fails in [false, true] {
+        let start = ColdStart::new("uifirst");
+        start.enable_ui_handshake();
+        let mut runner;
+        let discovery_hold = ReadHold::on(&start.tool);
+        runner = start.spawn_runner(&[]);
+        let ui_pid = wait_for(Duration::from_secs(10), || {
+            ui_children_of(runner.id()).first().copied()
+        })
+        .expect("UI process must start while discovery runs");
+        wait_for(Duration::from_secs(10), || {
+            discovery_hold.has_blocked_a_read().then_some(())
+        })
+        .expect("discovery must wait for the held tool");
+        start.assert_pipe_is_absent();
+        assert!(
+            !start.hello_done.is_file(),
+            "hello must wait for the complete catalog"
+        );
+
+        if startup_fails {
+            let (tx, _rx) = mpsc::channel::<PipeServerEvent>();
+            let _name_owner =
+                PipeServer::start(start.identity.pipe_name(), start.identity.pipe_sddl(), tx)
+                    .expect("take the runner's pipe name");
+            drop(discovery_hold);
+
+            let status = wait_for(Duration::from_secs(10), || runner.try_wait().unwrap())
+                .expect("runner must exit when it cannot create its pipe");
+            assert!(!status.success(), "runner exit status: {status}");
+            wait_for(Duration::from_secs(3), || {
+                (!is_pid_alive(ui_pid)).then_some(())
+            })
+            .expect("UI process must not outlive a runner that failed to start");
+            continue;
+        }
+
+        drop(discovery_hold);
+        wait_for(Duration::from_secs(5), || {
+            start.hello_done.is_file().then_some(())
+        })
+        .expect("fake UI did not finish hello handshake");
+        let mut act = connect_with_retry(&start.identity.pipe_name(), Duration::from_secs(5));
+        let mut events = Vec::new();
+        for (id, msg_type, data) in [
+            (1, "hello", serde_json::json!({ "role": "activator" })),
+            (2, "ui.open", serde_json::json!({ "target": "settings" })),
+        ] {
+            let reply = send_req_wait_reply(&mut act, id, msg_type, data, &mut events);
+            assert_eq!(reply["ok"], true, "{msg_type}: {reply}");
+        }
+        fs::write(&start.ready_signal, "go").unwrap();
+        start.assert_ui_got_the_full_catalog();
+
+        drop(act);
+        runner.assert_quits_by_itself();
+    }
+
+}
+
+#[test]
+fn startup_that_outlasts_the_ui_limit_replaces_the_ui_exactly_once() {
+    let start = ColdStart::new("uirelaunch");
+    let ui_config = start.enable_ui_handshake();
+    let mut runner;
+    let discovery_hold = ReadHold::on(&start.tool);
+    let ui_hold = ReadHold::on(&ui_config);
+    runner = start.spawn_runner(&["--open-target", "monitor"]);
+    let runner_pid = runner.id();
+    // An open handle keeps Windows from giving the first UI's PID to its replacement.
+    let (first_pid, _first_ui) = wait_for(Duration::from_secs(10), || {
+        ui_children_of(runner_pid)
+            .first()
+            .and_then(|&pid| open_process(pid))
+    })
+    .expect("UI process must start while discovery runs");
+
+    wait_for(Duration::from_secs(60), || {
+        (!is_pid_alive(first_pid)).then_some(())
+    })
+    .expect("the runner must end a UI that waited for the whole limit");
+    assert!(runner.try_wait().unwrap().is_none(), "runner ended early");
+    start.assert_pipe_is_absent();
+    let error_log = start.identity.app_data_dir().join("runner-error.log");
+    wait_for(Duration::from_secs(5), || {
+        let text = fs::read_to_string(&error_log).ok()?;
+        text.contains("Startup still runs").then_some(())
+    })
+    .expect("a startup that outlasts the limit must leave a line in the error log");
+
+    drop(ui_hold);
+    drop(discovery_hold);
+    let replacements = || -> Vec<u32> {
+        ui_children_of(runner_pid)
+            .into_iter()
+            .filter(|&pid| pid != first_pid)
+            .collect()
+    };
+    let (second_pid, second_ui) = wait_for(Duration::from_secs(30), || {
+        replacements().first().and_then(|&pid| open_process(pid))
+    })
+    .expect("the runner must start a new UI after a slow startup");
+    let command_line = command_line_of(&second_ui).replace('"', "");
+    assert!(
+        command_line.contains("--open-target monitor"),
+        "the new UI lost the open target: {command_line}"
+    );
+
+    wait_for(Duration::from_secs(10), || {
+        start.hello_done.is_file().then_some(())
+    })
+    .expect("the new UI did not finish hello handshake");
+    assert_eq!(replacements(), [second_pid]);
+    fs::write(&start.ready_signal, "go").unwrap();
+
+    let status = wait_for(Duration::from_secs(30), || runner.try_wait().unwrap())
+        .expect("runner must quit after the new UI exits");
+    assert!(status.success(), "runner exit status: {status}");
+    start.assert_ui_got_the_full_catalog();
+    let log_text = start.wait_for_ui_log();
+    assert!(
+        !log_text.contains("\"ui.activate\""),
+        "the open target was delivered twice:\n{log_text}"
+    );
+
+    eprintln!(
+        "UI_RELAUNCH_PROOF: first_ui_ended_by_runner=true replacements=1 open_target=monitor"
+    );
+}
+
+#[test]
+fn ui_open_after_a_slow_startup_keeps_the_ui_that_waited_for_it() {
+    let start = ColdStart::new("uisince");
+    let ui_config = start.enable_ui_handshake();
+    fs::write(&start.ready_signal, "go").unwrap();
+    let runner;
+    let discovery_hold = ReadHold::on(&start.tool);
+    let ui_hold = ReadHold::on(&ui_config);
+    runner = start.spawn_runner(&[]);
+    let ui_pid = wait_for(Duration::from_secs(10), || {
+        ui_children_of(runner.id()).first().copied()
+    })
+    .expect("UI process must start while discovery runs");
+    let ui_seen = Instant::now();
+    let sleep_until_ui_age = |age: Duration| {
+        std::thread::sleep((ui_seen + age).saturating_duration_since(Instant::now()))
+    };
+
+    sleep_until_ui_age(Duration::from_secs(8));
+    drop(discovery_hold);
+    let mut act = connect_with_retry(&start.identity.pipe_name(), Duration::from_secs(10));
+    let mut events = Vec::new();
+    let hello = serde_json::json!({ "role": "activator" });
+    let reply = send_req_wait_reply(&mut act, 1, "hello", hello, &mut events);
+    assert_eq!(reply["ok"], true, "hello: {reply}");
+    assert_eq!(
+        ui_children_of(runner.id()),
+        [ui_pid],
+        "startup itself outlasted the limit, so this run cannot test `ui.open`"
+    );
+
+    sleep_until_ui_age(Duration::from_millis(15_300));
+    let target = serde_json::json!({ "target": "settings" });
+    let reply = send_req_wait_reply(&mut act, 2, "ui.open", target, &mut events);
+    assert_eq!(reply["ok"], true, "ui.open: {reply}");
+    assert_eq!(
+        ui_children_of(runner.id()),
+        [ui_pid],
+        "ui.open replaced a UI that had waited for startup"
+    );
+
+    drop(ui_hold);
+    let log_text = start.wait_for_ui_log();
+    let activations: Vec<&str> = log_text
+        .lines()
+        .filter(|line| line.contains("\"ui.activate\""))
+        .collect();
+    assert!(
+        matches!(activations[..], [line] if line.contains("\"settings\"")),
+        "the UI must receive the target once:\n{log_text}"
+    );
+
+    drop(act);
+    runner.assert_quits_by_itself();
+
 }
 
 #[test]
@@ -1481,6 +2458,7 @@ fn ui_open_after_hello_before_ui_ready_flushes_on_ui_ready() {
             .args([
                 "--instance",
                 &inst,
+                "--no-tray",
                 "--ui-exe",
                 &fake_ui.to_string_lossy(),
             ])
@@ -1541,18 +2519,13 @@ fn ui_open_after_hello_before_ui_ready_flushes_on_ui_ready() {
         "queued ui.open target 'settings' was NOT flushed on ui.ready!\n{log_text}"
     );
 
-    let q = send_req_wait_reply(&mut act, 3, "app.quit", serde_json::json!({}), &mut act_events);
-    assert_eq!(q["ok"], true);
     drop(act);
+    runner.assert_quits_by_itself();
 
-    let st = runner.wait().expect("wait runner");
-    assert!(st.success(), "runner exit status: {st}");
-
-    eprintln!("UI_OPEN_BEFORE_READY_PROOF: before_ready_activate=false after_ready_target=settings");
 }
 
 #[test]
-fn wave1_wt_quoting_live_marker_cmd_preserves_spaced_path_quoted_arg_and_semicolon() {
+fn wt_quoting_live_marker_cmd_preserves_spaced_path_quoted_arg_and_semicolon() {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
@@ -1649,11 +2622,11 @@ fn wave1_wt_quoting_live_marker_cmd_preserves_spaced_path_quoted_arg_and_semicol
 }
 
 #[test]
-fn wave1_eula_required_nul_run_id_gui_reject_pin_no_catalog_and_paused_refresh() {
-    let inst = unique_instance("wave1");
+fn eula_required_nul_run_id_gui_reject_pin_no_catalog_and_paused_refresh() {
+    let inst = unique_instance("requests");
     let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
     let _app_guard = TempPathGuard::new(identity.app_data_dir());
-    let fake_dir = TempPathGuard::new(std::env::temp_dir().join(format!("syshub-wave1-tools-{inst}")));
+    let fake_dir = TempPathGuard::new(std::env::temp_dir().join(format!("syshub-requests-tools-{inst}")));
     let _ = fs::remove_dir_all(identity.app_data_dir());
     let _ = fs::remove_dir_all(fake_dir.path());
     fs::create_dir_all(fake_dir.path()).unwrap();
@@ -1752,13 +2725,37 @@ fn wave1_eula_required_nul_run_id_gui_reject_pin_no_catalog_and_paused_refresh()
         "pin.set must NOT broadcast catalog.changed!"
     );
 
-    let _ = send_req_wait_reply(
-        &mut conn,
-        8,
-        "settings.patch",
-        serde_json::json!({ "autoAcceptEula": true }),
-        &mut events,
-    );
+    let patch = serde_json::json!({
+        "id": 8,
+        "type": "settings.patch",
+        "data": { "autoAcceptEula": true },
+    });
+    conn.send_json_line(&patch, 5000)
+        .expect("send settings.patch");
+    let settings_frame = loop {
+        let line = conn
+            .read_line_timeout(5000)
+            .expect("settings.changed after settings.patch");
+        if line.starts_with(r#"{"type":"settings.changed","#) {
+            break line;
+        }
+        events.push(serde_json::from_str(&line).expect("JSON frame"));
+    };
+    // The client keeps the last of two keys that differ only in case. Sorted keys put a hand-edited
+    // `autoAcceptEULA` before the real one.
+    let key_positions = [
+        "autoAcceptEula",
+        "backdrop",
+        "customToolsDirectory",
+        "defaultRunElevated",
+        "minimizeToTray",
+        "pinnedToolIds",
+        "preferWindowsTerminal",
+        "recentToolIds",
+        "theme",
+    ]
+    .map(|key| settings_frame.find(&format!("\"{key}\":")).expect(key));
+    assert!(key_positions.is_sorted(), "{settings_frame}");
     let _ = send_req_wait_reply(
         &mut conn,
         9,
@@ -1828,11 +2825,10 @@ fn wave1_eula_required_nul_run_id_gui_reject_pin_no_catalog_and_paused_refresh()
     drop(conn);
     let st = runner.wait().expect("wait runner");
     assert!(st.success());
-    eprintln!("WAVE1_INTEGRATION_PROOF: nul_run_id=bad_request gui_reject=bad_request eula=eula_required pin_catalog=false paused_refresh=1");
 }
 
 #[test]
-fn wave1_acquire_cli_help_and_unknown_flag_do_not_launch_winget() {
+fn acquire_cli_help_and_unknown_flag_do_not_launch_winget() {
     let help = Command::new(runner_exe_path())
         .args(["acquire", "--help"])
         .output()
@@ -1860,7 +2856,7 @@ fn wave1_acquire_cli_help_and_unknown_flag_do_not_launch_winget() {
 }
 
 #[test]
-fn wave1_pipe_server_closes_idle_unauthenticated_client_after_hello_timeout() {
+fn pipe_server_closes_idle_unauthenticated_client_after_hello_timeout() {
     let inst = unique_instance("helloto");
     let identity = RunnerIdentity::current(Some(inst)).unwrap();
     let (tx, rx) = mpsc::channel::<PipeServerEvent>();
@@ -1895,7 +2891,7 @@ fn wave1_pipe_server_closes_idle_unauthenticated_client_after_hello_timeout() {
 }
 
 #[test]
-fn wave1_swarm_wt_ampersand_live_cmd_and_paused_refresh_error_persistence() {
+fn wt_ampersand_live_cmd_and_paused_refresh_error_persistence() {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
@@ -2147,11 +3143,10 @@ fn wave1_swarm_wt_ampersand_live_cmd_and_paused_refresh_error_persistence() {
     drop(conn);
     let st = runner.wait().expect("wait runner");
     assert!(st.success());
-    eprintln!("WAVE1_SWARM_LIVE_PROOF: wt_all_6_meta=QUOTING_OK pslist_0row_no_tree=true paused_refresh_error_kept=true");
 }
 
 #[test]
-fn wave4_pipe_churn_concurrent_connect_drop_has_zero_errors() {
+fn pipe_churn_concurrent_connect_drop_has_zero_errors() {
     let inst = unique_instance("churn");
     let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
     let _app_guard = TempPathGuard::new(identity.app_data_dir());
@@ -2159,7 +3154,7 @@ fn wave4_pipe_churn_concurrent_connect_drop_has_zero_errors() {
 
     let runner = ChildGuard::new(
         Command::new(runner_exe_path())
-            .args(["--instance", &inst, "--no-ui"])
+            .args(["--instance", &inst, "--no-ui", "--no-tray"])
             .spawn()
             .expect("spawn runner"),
     );
@@ -2217,11 +3212,10 @@ fn wave4_pipe_churn_concurrent_connect_drop_has_zero_errors() {
     drop(conn);
     let st = runner.wait().expect("wait runner");
     assert!(st.success());
-    eprintln!("WAVE4_CHURN_PROOF: seq=80/80 conc=120/120 errors=0");
 }
 
 #[test]
-fn wave4_ipc_nul_validation_untrusted_runas_and_programfiles_spoof_resistance() {
+fn ipc_nul_validation_untrusted_runas_and_programfiles_spoof_resistance() {
     let inst = unique_instance("secipc");
     let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
     let _app_guard = TempPathGuard::new(identity.app_data_dir());
@@ -2252,7 +3246,7 @@ fn wave4_ipc_nul_validation_untrusted_runas_and_programfiles_spoof_resistance() 
     fs::copy(fake_tool_exe_path(), fake_tools.join("clockres.exe")).unwrap();
 
     let mut cmd = Command::new(runner_exe_path());
-    cmd.args(["--instance", &inst, "--no-ui"])
+    cmd.args(["--instance", &inst, "--no-ui", "--no-tray"])
         .env("ProgramFiles", &fake_pf)
         .env("ProgramW6432", &fake_pf)
         .env("ProgramFiles(x86)", &fake_pf);
@@ -2361,11 +3355,10 @@ fn wave4_ipc_nul_validation_untrusted_runas_and_programfiles_spoof_resistance() 
     drop(conn);
     let st = runner.wait().expect("wait runner");
     assert!(st.success());
-    eprintln!("WAVE4_SEC_IPC_PROOF: spoof_pf_blocked=true nul_and_enum_rejected=true untrusted_runas_blocked=true");
 }
 
 #[test]
-fn wave4_single_instance_rejects_forged_runner_pid_squatter() {
+fn single_instance_rejects_forged_runner_pid_squatter() {
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
     let inst = unique_instance("squat");
@@ -2406,7 +3399,7 @@ fn wave4_single_instance_rejects_forged_runner_pid_squatter() {
     });
 
     let st = Command::new(runner_exe_path())
-        .args(["--instance", &inst, "--no-ui"])
+        .args(["--instance", &inst, "--no-ui", "--no-tray"])
         .status()
         .expect("spawn secondary runner");
     assert!(
@@ -2417,11 +3410,11 @@ fn wave4_single_instance_rejects_forged_runner_pid_squatter() {
     let _ = responder.join();
     fake_server.shutdown();
     drop(mutex_guard);
-    eprintln!("WAVE4_SQUAT_PROOF: forged_runner_pid_rejected=true exit={st}");
+    eprintln!("SQUAT_PROOF: forged_runner_pid_rejected=true exit={st}");
 }
 
 #[test]
-fn wave4_opus_cross_model_monitor_partial_error_stale_ui_reconnect_and_failed_activation() {
+fn monitor_partial_error_stale_ui_reconnect_and_failed_activation() {
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
     {
@@ -2561,6 +3554,7 @@ fn wave4_opus_cross_model_monitor_partial_error_stale_ui_reconnect_and_failed_ac
         cmd.args([
             "--instance",
             &inst,
+            "--no-tray",
             "--ui-exe",
             &fake_ui.to_string_lossy(),
         ]);
@@ -2604,10 +3598,8 @@ fn wave4_opus_cross_model_monitor_partial_error_stale_ui_reconnect_and_failed_ac
             std::thread::sleep(Duration::from_millis(50));
         }
         let _ = fs::write(&quit_signal, "done");
-        let q = send_req_wait_reply(&mut act, 3, "app.quit", serde_json::json!({}), &mut events);
-        assert_eq!(q["ok"], true);
         drop(act);
-        assert!(runner.wait().unwrap().success());
+        runner.assert_quits_by_itself();
 
         let log_text = fs::read_to_string(&log_file).expect("read reconnect.log");
         assert!(
@@ -2640,7 +3632,7 @@ fn wave4_opus_cross_model_monitor_partial_error_stale_ui_reconnect_and_failed_ac
             syshub_runner::win32::OwnedHandle::new(raw_mutex).expect("create dangling mutex");
 
         let st = Command::new(runner_exe_path())
-            .args(["--instance", &inst, "--no-ui"])
+            .args(["--instance", &inst, "--no-ui", "--no-tray"])
             .status()
             .expect("spawn secondary runner");
         assert!(
@@ -2649,11 +3641,10 @@ fn wave4_opus_cross_model_monitor_partial_error_stale_ui_reconnect_and_failed_ac
         );
     }
 
-    eprintln!("WAVE4_OPUS_PROOF: partial_error_unmasked=true stale_ui_safe=true reconnect_preserved=true failed_activation_nonzero=true");
 }
 
 #[test]
-fn wave4_pipe_reader_timeout_boundary_never_drops_arrived_frame() {
+fn pipe_reader_timeout_boundary_never_drops_arrived_frame() {
     let inst = unique_instance("readrace");
     let identity = RunnerIdentity::current(Some(inst)).unwrap();
     let (tx, rx) = mpsc::channel::<PipeServerEvent>();
@@ -2715,11 +3706,11 @@ fn wave4_pipe_reader_timeout_boundary_never_drops_arrived_frame() {
         "expected at least some requests to arrive before 4ms handshake deadline"
     );
     server.shutdown();
-    eprintln!("WAVE4_PIPE_READ_RACE_PROOF: received={received_requests} clean_timeouts={clean_timeouts} dropped=0");
+    eprintln!("PIPE_READ_RACE_PROOF: received={received_requests} clean_timeouts={clean_timeouts} dropped=0");
 }
 
 #[test]
-fn wave5_monitor_status_section_and_feature2_inspect_cancel_kill() {
+fn monitor_status_section_and_inspect_cancel_kill() {
     let inst = unique_instance("inspect");
     let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
     let _app_guard = TempPathGuard::new(identity.app_data_dir());
@@ -2873,6 +3864,11 @@ fn wave5_monitor_status_section_and_feature2_inspect_cancel_kill() {
     assert_eq!(d["gen"], 7);
     assert_eq!(d["processState"], "alive");
     assert_eq!(d["isProtected"], false);
+    let target_ctime = d["creationTime"]
+        .as_str()
+        .expect("creationTime string")
+        .to_string();
+    assert!(target_ctime.parse::<u64>().is_ok(), "bad creationTime: {target_ctime}");
     assert!(
         d["imagePath"]
             .as_str()
@@ -2993,37 +3989,55 @@ fn wave5_monitor_status_section_and_feature2_inspect_cancel_kill() {
     );
     assert_eq!(k_self["error"]["code"], "protected_pid");
 
-    let k_dead = send_req_wait_reply(
+    let k_no_ctime = send_req_wait_reply(
         &mut conn,
         18,
         "monitor.kill",
-        serde_json::json!({ "pid": dead_pid, "tree": false, "confirmed": true }),
+        serde_json::json!({ "pid": target_pid, "tree": false, "confirmed": true }),
+        &mut events,
+    );
+    assert_eq!(k_no_ctime["error"]["code"], "missing_creation_time");
+
+    let k_wrong_ctime = send_req_wait_reply(
+        &mut conn,
+        19,
+        "monitor.kill",
+        serde_json::json!({ "pid": target_pid, "creationTime": "1", "tree": false, "confirmed": true }),
+        &mut events,
+    );
+    assert_eq!(k_wrong_ctime["error"]["code"], "pid_reused");
+
+    let k_dead = send_req_wait_reply(
+        &mut conn,
+        20,
+        "monitor.kill",
+        serde_json::json!({ "pid": dead_pid, "creationTime": "1", "tree": false, "confirmed": true }),
         &mut events,
     );
     assert_eq!(k_dead["error"]["code"], "process_exited");
 
     let k_ok = send_req_wait_reply(
         &mut conn,
-        19,
+        21,
         "monitor.kill",
-        serde_json::json!({ "pid": target_pid, "tree": true, "confirmed": true }),
+        serde_json::json!({ "pid": target_pid, "creationTime": target_ctime, "tree": false, "confirmed": true }),
         &mut events,
     );
     assert_eq!(k_ok["ok"], true);
     assert_eq!(k_ok["data"]["exitCode"], 0);
-    assert_eq!(k_ok["data"]["tree"], true);
+    assert_eq!(k_ok["data"]["tree"], false);
     let pskill_args = fs::read_to_string(lock_dir.join("pskill.log")).expect("pskill.log");
-    assert_eq!(pskill_args.trim(), format!("-t -nobanner -accepteula {target_pid}"));
+    assert_eq!(pskill_args.trim(), format!("-nobanner -accepteula {target_pid}"));
 
-    let q = send_req_wait_reply(&mut conn, 20, "app.quit", serde_json::json!({}), &mut events);
+    let q = send_req_wait_reply(&mut conn, 22, "app.quit", serde_json::json!({}), &mut events);
     assert_eq!(q["ok"], true);
     drop(conn);
     assert!(runner.wait().unwrap().success());
-    eprintln!("WAVE5_FEATURE2_PROOF: m5_section=true inspect_all_facets=true cancel_ms={cancel_ms} kill_guards=true");
+    eprintln!("INSPECT_CANCEL_PROOF: m5_section=true inspect_all_facets=true cancel_ms={cancel_ms} kill_guards=true");
 }
 
 #[test]
-fn wave5_supervisor_concurrent_session_job_isolation_and_store_msix_overlap() {
+fn supervisor_concurrent_session_job_isolation_and_store_msix_overlap() {
     use syshub_runner::decode::decode_bytes;
     use syshub_runner::discovery::discover;
     use syshub_runner::inspect::{
@@ -3315,14 +4329,20 @@ fn wave5_supervisor_concurrent_session_job_isolation_and_store_msix_overlap() {
             }
         }
     }
+    if !store_multifacet_ok {
+        skip_live_part(
+            "APPX_JOB_PROOF Store part",
+            "no Store package, missing Store tools, or EULAs not pre-accepted",
+        );
+    }
 
     eprintln!(
-        "WAVE5_APPX_JOB_PROOF: session_job_isolated=true cancel_signal_isolated=true store_overlap_rounds={store_overlap_rounds}/10 store_multifacet_ok={store_multifacet_ok}"
+        "APPX_JOB_PROOF: session_job_isolated=true cancel_signal_isolated=true store_overlap_rounds={store_overlap_rounds}/10 store_multifacet_ok={store_multifacet_ok}"
     );
 }
 
 #[test]
-fn wave6c_external_detached_store_msix_fallback_zero_orphans_and_preserves_external() {
+fn external_detached_store_msix_fallback_zero_orphans_and_preserves_external() {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -3336,7 +4356,10 @@ fn wave6c_external_detached_store_msix_fallback_zero_orphans_and_preserves_exter
 
     let snap = discover(&HubSettings::default(), false);
     if !snap.install_info.is_store_package {
-        eprintln!("WAVE6C_EXT_STORE_PROOF: skipped (no Store Sysinternals package installed)");
+        skip_live_part(
+            "EXT_STORE_PROOF",
+            "no Store Sysinternals package installed",
+        );
         return;
     }
 
@@ -3353,7 +4376,7 @@ fn wave6c_external_detached_store_msix_fallback_zero_orphans_and_preserves_exter
         find_exe("listdlls"),
         find_exe("handle"),
     ) else {
-        eprintln!("WAVE6C_EXT_STORE_PROOF: skipped (missing Store tools)");
+        skip_live_part("EXT_STORE_PROOF", "missing Store tools");
         return;
     };
     if !(is_tool_eula_accepted("pslist", "PsList")
@@ -3361,7 +4384,7 @@ fn wave6c_external_detached_store_msix_fallback_zero_orphans_and_preserves_exter
         && is_tool_eula_accepted("Listdlls", "ListDLLs")
         && is_tool_eula_accepted("handle", "Handle"))
     {
-        eprintln!("WAVE6C_EXT_STORE_PROOF: skipped (EULAs not pre-accepted)");
+        skip_live_part("EXT_STORE_PROOF", "EULAs not pre-accepted");
         return;
     }
 
@@ -3478,12 +4501,12 @@ fn wave6c_external_detached_store_msix_fallback_zero_orphans_and_preserves_exter
 
     drop(ext_store);
     eprintln!(
-        "WAVE6C_EXT_STORE_PROOF: pslist_rounds=3/3 inspect_all_facets=ok terminate_all_cli_ms={kill_ms} AFTER_EXT_STORE_ALIVE={after_ext_store_alive}"
+        "EXT_STORE_PROOF: pslist_rounds=3/3 inspect_all_facets=ok terminate_all_cli_ms={kill_ms} AFTER_EXT_STORE_ALIVE={after_ext_store_alive}"
     );
 }
 
 #[test]
-fn wave6c_end_tree_rejects_runner_ancestor_pid_and_ui_open_error_exits_nonzero() {
+fn end_tree_rejects_runner_ancestor_pid_and_ui_open_error_exits_nonzero() {
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
     {
@@ -3596,7 +4619,7 @@ fn wave6c_end_tree_rejects_runner_ancestor_pid_and_ui_open_error_exits_nonzero()
         });
 
         let st = Command::new(runner_exe_path())
-            .args(["--instance", &inst, "--no-ui"])
+            .args(["--instance", &inst, "--no-ui", "--no-tray"])
             .status()
             .expect("spawn secondary runner");
         assert!(
@@ -3609,11 +4632,10 @@ fn wave6c_end_tree_rejects_runner_ancestor_pid_and_ui_open_error_exits_nonzero()
         drop(mutex_guard);
     }
 
-    eprintln!("WAVE6C_GUARD_PROOF: ancestor_tree_kill_blocked=true ui_open_error_exits_nonzero=true");
 }
 
 #[test]
-fn wave6c_fallback_app_quit_mid_inspect_leaves_zero_suspended_orphans() {
+fn fallback_app_quit_mid_inspect_leaves_zero_suspended_orphans() {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -3628,7 +4650,10 @@ fn wave6c_fallback_app_quit_mid_inspect_leaves_zero_suspended_orphans() {
 
     let snap = discover(&HubSettings::default(), false);
     if !snap.install_info.is_store_package {
-        eprintln!("WAVE6C_QUIT_ORPHAN_PROOF: skipped (no Store Sysinternals package installed)");
+        skip_live_part(
+            "QUIT_ORPHAN_PROOF",
+            "no Store Sysinternals package installed",
+        );
         return;
     }
     let find_exe = |id: &str| {
@@ -3639,6 +4664,7 @@ fn wave6c_fallback_app_quit_mid_inspect_leaves_zero_suspended_orphans() {
             .filter(|p| p.is_file())
     };
     let Some(pslist_exe) = find_exe("pslist") else {
+        skip_live_part("QUIT_ORPHAN_PROOF", "missing Store pslist");
         return;
     };
     if !(is_tool_eula_accepted("pslist", "PsList")
@@ -3646,6 +4672,7 @@ fn wave6c_fallback_app_quit_mid_inspect_leaves_zero_suspended_orphans() {
         && is_tool_eula_accepted("Listdlls", "ListDLLs")
         && is_tool_eula_accepted("handle", "Handle"))
     {
+        skip_live_part("QUIT_ORPHAN_PROOF", "EULAs not pre-accepted");
         return;
     }
 
@@ -3689,7 +4716,7 @@ fn wave6c_fallback_app_quit_mid_inspect_leaves_zero_suspended_orphans() {
 
         let runner = ChildGuard::new(
             Command::new(runner_exe_path())
-                .args(["--instance", &inst, "--no-ui"])
+                .args(["--instance", &inst, "--no-ui", "--no-tray"])
                 .spawn()
                 .expect("spawn runner"),
         );
@@ -3750,5 +4777,546 @@ fn wave6c_fallback_app_quit_mid_inspect_leaves_zero_suspended_orphans() {
     }
 
     drop(ext_store);
-    eprintln!("WAVE6C_QUIT_ORPHAN_PROOF: trials=5/5 orphans=0 external_store_survived=true");
+}
+
+#[test]
+fn elevated_release_runner_refuses_ui_exe_and_headless_demo() {
+    let inst = unique_instance("refuse-ui");
+    let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+    let _app_guard = TempPathGuard::new(identity.app_data_dir());
+    let _ = fs::remove_dir_all(identity.app_data_dir());
+
+    let stub_dir = std::env::temp_dir().join(format!("syshub-refuse-ui-{inst}"));
+    let _stub_guard = TempPathGuard::new(stub_dir.clone());
+    let _ = fs::remove_dir_all(&stub_dir);
+    fs::create_dir_all(&stub_dir).unwrap();
+
+    let fake_ui = stub_dir.join("evil_ui.exe");
+    fs::copy(fake_tool_exe_path(), &fake_ui).unwrap();
+    let captured_args_file = stub_dir.join("captured_ui_args.txt");
+    fs::write(
+        stub_dir.join("fake_ui_record.txt"),
+        captured_args_file.to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+
+    let mut runner = ChildGuard::new(
+        Command::new(runner_exe_path())
+            .args([
+                "--instance",
+                &inst,
+                "--no-tray",
+                "--ui-exe",
+                &fake_ui.to_string_lossy(),
+            ])
+            .spawn()
+            .expect("spawn SysHub runner with --ui-exe"),
+    );
+
+    let is_elevated = is_current_process_elevated();
+    if is_elevated && !cfg!(feature = "test-elevated-custom-dir") {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(st) = runner.try_wait().expect("try_wait") {
+                break st;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "elevated runner with --ui-exe did not exit promptly"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(
+            !status.success(),
+            "elevated release runner must refuse --ui-exe with non-zero exit"
+        );
+        assert!(
+            !captured_args_file.exists(),
+            "--ui-exe target must not be started when elevated without test feature"
+        );
+        let log = fs::read_to_string(identity.app_data_dir().join("runner-error.log"))
+            .unwrap_or_default();
+        assert!(
+            log.contains("--ui-exe"),
+            "expected refusal error in runner-error.log, got: {log:?}"
+        );
+    } else {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !captured_args_file.is_file() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            captured_args_file.is_file(),
+            "unelevated or test-featured runner should launch --ui-exe"
+        );
+        runner.assert_quits_by_itself();
+    }
+
+    if is_elevated {
+        let demo_inst = unique_instance("refuse-demo");
+        let demo_id = RunnerIdentity::current(Some(demo_inst.clone())).unwrap();
+        let _demo_guard = TempPathGuard::new(demo_id.app_data_dir());
+        let _ = fs::remove_dir_all(demo_id.app_data_dir());
+
+        let mut demo_runner = ChildGuard::new(
+            Command::new(runner_exe_path())
+                .args([
+                    "--instance",
+                    &demo_inst,
+                    "--no-tray",
+                    "--headless-demo",
+                    "overview",
+                    &stub_dir.to_string_lossy(),
+                ])
+                .spawn()
+                .expect("spawn elevated runner with --headless-demo"),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(st) = demo_runner.try_wait().expect("try_wait") {
+                break st;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "elevated runner with --headless-demo did not exit promptly"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(
+            !status.success(),
+            "elevated runner must refuse --headless-demo"
+        );
+    }
+}
+
+#[test]
+fn monitor_updates_eula_config_after_pin_set_and_tool_start_rereads() {
+    if is_current_process_elevated() && !cfg!(feature = "test-elevated-custom-dir") {
+        eprintln!(
+            "monitor_updates_eula_config_after_pin_set_and_tool_start_rereads: skipped (elevated without test-elevated-custom-dir)"
+        );
+        return;
+    }
+
+    let inst = unique_instance("eulareload");
+    let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+    let _app_guard = TempPathGuard::new(identity.app_data_dir());
+    let fake_dir =
+        TempPathGuard::new(std::env::temp_dir().join(format!("syshub-eulareload-{inst}")));
+    let lock_dir = fake_dir.path().join("locks");
+    let _ = fs::remove_dir_all(identity.app_data_dir());
+    let _ = fs::remove_dir_all(fake_dir.path());
+    fs::create_dir_all(&lock_dir).unwrap();
+    fs::copy(fake_tool_exe_path(), fake_dir.path().join("pslist.exe")).unwrap();
+    fs::copy(fake_tool_exe_path(), fake_dir.path().join("clockres.exe")).unwrap();
+    fs::write(
+        fake_dir.path().join("fake_config.txt"),
+        format!("lock_dir={}\n", lock_dir.display()),
+    )
+    .unwrap();
+
+    fs::create_dir_all(identity.app_data_dir()).unwrap();
+    let settings_path = identity.app_data_dir().join("settings.json");
+    fs::write(
+        &settings_path,
+        serde_json::json!({
+            "autoAcceptEula": true,
+            "customToolsDirectory": fake_dir.path().to_string_lossy(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let _runner = spawn_fake_tools_runner(&inst);
+    let mut conn = connect_with_retry(&identity.pipe_name(), Duration::from_secs(8));
+    let mut events = Vec::new();
+    let h = send_req_wait_reply(
+        &mut conn,
+        1,
+        "hello",
+        serde_json::json!({ "role": "client", "protocolVersion": PROTOCOL_VERSION }),
+        &mut events,
+    );
+    assert_eq!(h["ok"], true);
+
+    let m = send_req_wait_reply(
+        &mut conn,
+        2,
+        "monitor.set",
+        serde_json::json!({ "section": "processes", "paused": false }),
+        &mut events,
+    );
+    assert_eq!(m["ok"], true);
+
+    let _ = wait_for_event(
+        &mut conn,
+        &mut events,
+        "monitor.processes",
+        Duration::from_secs(8),
+    );
+    let log_text = fs::read_to_string(lock_dir.join("runs.log")).unwrap_or_default();
+    assert!(
+        log_text.contains("-accepteula"),
+        "pslist never ran with -accepteula; runs.log={log_text:?}"
+    );
+    let runs_log = lock_dir.join("runs.log");
+
+    let assert_no_accepteula_after_refresh =
+        |conn: &mut PipeClientConnection, events: &mut Vec<serde_json::Value>, req_id: u64| {
+            let _ = fs::remove_file(&runs_log);
+            events.clear();
+            let r = send_req_wait_reply(
+                conn,
+                req_id,
+                "monitor.refresh",
+                serde_json::json!({}),
+                events,
+            );
+            assert_eq!(r["ok"], true);
+
+            let wait_until = Instant::now() + Duration::from_secs(6);
+            loop {
+                while let Ok(line) = conn.read_json_line(100) {
+                    events.push(line);
+                }
+                let saw_eula_required = events.iter().any(|ev| {
+                    ev.get("type").and_then(|v| v.as_str()) == Some("monitor.status")
+                        && ev.pointer("/data/state").and_then(|v| v.as_str())
+                            == Some("eula_required")
+                });
+                if saw_eula_required {
+                    return;
+                }
+                if let Ok(new_log) = fs::read_to_string(&runs_log)
+                    && !new_log.trim().is_empty()
+                {
+                    assert!(
+                        !new_log.contains("-accepteula"),
+                        "pslist still received -accepteula after autoAcceptEula=false: {new_log:?}"
+                    );
+                    return;
+                }
+                assert!(
+                    Instant::now() < wait_until,
+                    "timed out waiting for monitor tick after autoAcceptEula=false; events={events:?}"
+                );
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+
+    let pause = send_req_wait_reply(
+        &mut conn,
+        20,
+        "monitor.set",
+        serde_json::json!({ "section": "processes", "paused": true }),
+        &mut events,
+    );
+    assert_eq!(pause["ok"], true);
+    let _ = wait_for_event(
+        &mut conn,
+        &mut events,
+        "monitor.status",
+        Duration::from_secs(6),
+    );
+    let _ = fs::remove_file(&runs_log);
+
+    fs::write(
+        &settings_path,
+        serde_json::json!({
+            "autoAcceptEula": false,
+            "customToolsDirectory": fake_dir.path().to_string_lossy(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let pin = send_req_wait_reply(
+        &mut conn,
+        3,
+        "pin.set",
+        serde_json::json!({ "toolId": "clockres", "pinned": true }),
+        &mut events,
+    );
+    assert_eq!(pin["ok"], true);
+    assert_eq!(pin["data"]["autoAcceptEula"], false);
+    assert_no_accepteula_after_refresh(&mut conn, &mut events, 4);
+
+    let p = send_req_wait_reply(
+        &mut conn,
+        5,
+        "settings.patch",
+        serde_json::json!({ "autoAcceptEula": true }),
+        &mut events,
+    );
+    assert_eq!(p["ok"], true);
+    let _ = fs::remove_file(&runs_log);
+    events.clear();
+    let _ = send_req_wait_reply(&mut conn, 6, "monitor.refresh", serde_json::json!({}), &mut events);
+    let _ = wait_for_event(
+        &mut conn,
+        &mut events,
+        "monitor.processes",
+        Duration::from_secs(8),
+    );
+    let log_text = fs::read_to_string(&runs_log).unwrap_or_default();
+    assert!(
+        log_text.contains("-accepteula"),
+        "pslist did not resume -accepteula after re-enabling; runs.log={log_text:?}"
+    );
+    let _ = fs::remove_file(&runs_log);
+
+    fs::write(
+        &settings_path,
+        serde_json::json!({
+            "autoAcceptEula": false,
+            "customToolsDirectory": fake_dir.path().to_string_lossy(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let run = send_req_wait_reply(
+        &mut conn,
+        7,
+        "run.start",
+        serde_json::json!({
+            "toolId": "clockres",
+            "arguments": "-accepteula",
+            "runId": "eula-reread-run"
+        }),
+        &mut events,
+    );
+    assert_eq!(run["ok"], true);
+    loop {
+        let exit_ev = wait_for_event(&mut conn, &mut events, "run.exit", Duration::from_secs(15));
+        if exit_ev.pointer("/data/runId").and_then(|v| v.as_str()) == Some("eula-reread-run") {
+            break;
+        }
+    }
+    assert_no_accepteula_after_refresh(&mut conn, &mut events, 8);
+}
+
+#[test]
+fn elevated_and_normal_runner_pipe_and_mutex_cannot_be_confused() {
+    use syshub_runner::instance::verify_pipe_server_identity;
+
+    let inst = unique_instance("pipeid");
+    let current = RunnerIdentity::current(Some(inst)).unwrap();
+
+    let elevated = RunnerIdentity {
+        is_elevated: true,
+        ..current.clone()
+    };
+    let normal = RunnerIdentity {
+        is_elevated: false,
+        ..current.clone()
+    };
+
+    assert_ne!(elevated.mutex_name(), normal.mutex_name());
+    assert_ne!(elevated.pipe_name(), normal.pipe_name());
+    assert_ne!(elevated.pipe_sddl(), normal.pipe_sddl());
+    assert!(elevated.pipe_sddl().contains("S:(ML;;NWNR;;;HI)"));
+    assert!(elevated.pipe_sddl().starts_with(&format!("D:P(A;;GA;;;{})", current.user_sid)));
+
+    let (tx, _rx) = mpsc::channel::<PipeServerEvent>();
+    let mut first = PipeServer::start(current.pipe_name(), current.pipe_sddl(), tx)
+        .expect("first PipeServer");
+    let (tx2, _rx2) = mpsc::channel::<PipeServerEvent>();
+    let second = PipeServer::start(current.pipe_name(), current.pipe_sddl(), tx2);
+    assert!(
+        second.is_err(),
+        "second PipeServer on same pipe name must fail FILE_FLAG_FIRST_PIPE_INSTANCE"
+    );
+    first.shutdown();
+
+    let self_pid = std::process::id();
+    let opposite = RunnerIdentity {
+        is_elevated: !current.is_elevated,
+        ..current.clone()
+    };
+    assert!(verify_pipe_server_identity(self_pid, &current).is_ok());
+    let err = verify_pipe_server_identity(self_pid, &opposite).unwrap_err();
+    assert!(
+        err.contains("elevation mismatch"),
+        "expected elevation mismatch error, got: {err}"
+    );
+}
+
+#[test]
+fn manual_eula_off_in_settings_applies_to_the_very_next_inline_and_detached_start() {
+    if is_current_process_elevated() && !cfg!(feature = "test-elevated-custom-dir") {
+        eprintln!(
+            "manual_eula_off_in_settings_applies_to_the_very_next_inline_and_detached_start: skipped (elevated without test-elevated-custom-dir)"
+        );
+        return;
+    }
+
+    let inst = unique_instance("eulafirst");
+    let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+    let _app_guard = TempPathGuard::new(identity.app_data_dir());
+    let fake_dir =
+        TempPathGuard::new(std::env::temp_dir().join(format!("syshub-eulafirst-{inst}")));
+    let lock_dir = fake_dir.path().join("locks");
+    let _ = fs::remove_dir_all(identity.app_data_dir());
+    let _ = fs::remove_dir_all(fake_dir.path());
+    fs::create_dir_all(&lock_dir).unwrap();
+    fs::copy(fake_tool_exe_path(), fake_dir.path().join("clockres.exe")).unwrap();
+    fs::copy(fake_tool_exe_path(), fake_dir.path().join("procexp.exe")).unwrap();
+    fs::write(
+        fake_dir.path().join("fake_config.txt"),
+        format!("lock_dir={}\n", lock_dir.display()),
+    )
+    .unwrap();
+
+    fs::create_dir_all(identity.app_data_dir()).unwrap();
+    let settings_path = identity.app_data_dir().join("settings.json");
+    fs::write(
+        &settings_path,
+        serde_json::json!({
+            "autoAcceptEula": true,
+            "customToolsDirectory": fake_dir.path().to_string_lossy(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let _runner = spawn_fake_tools_runner(&inst);
+    let mut conn = connect_with_retry(&identity.pipe_name(), Duration::from_secs(8));
+    let mut events = Vec::new();
+    let h = send_req_wait_reply(
+        &mut conn,
+        1,
+        "hello",
+        serde_json::json!({ "role": "client", "protocolVersion": PROTOCOL_VERSION }),
+        &mut events,
+    );
+    assert_eq!(h["ok"], true);
+
+    fs::write(
+        &settings_path,
+        serde_json::json!({
+            "autoAcceptEula": false,
+            "customToolsDirectory": fake_dir.path().to_string_lossy(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let run = send_req_wait_reply(
+        &mut conn,
+        2,
+        "run.start",
+        serde_json::json!({
+            "toolId": "clockres",
+            "arguments": "",
+            "runId": "first-after-edit"
+        }),
+        &mut events,
+    );
+    let eula_preaccepted = syshub_runner::monitor::is_tool_eula_accepted("clockres", "ClockRes");
+    if eula_preaccepted {
+        assert_eq!(run["ok"], true);
+        loop {
+            let exit_ev =
+                wait_for_event(&mut conn, &mut events, "run.exit", Duration::from_secs(15));
+            if exit_ev.pointer("/data/runId").and_then(|v| v.as_str())
+                == Some("first-after-edit")
+            {
+                break;
+            }
+        }
+        let log_text = fs::read_to_string(lock_dir.join("runs.log")).unwrap_or_default();
+        assert!(
+            !log_text.contains("-accepteula"),
+            "very next run.start still passed -accepteula: {log_text:?}"
+        );
+    } else {
+        assert_eq!(run["ok"], false);
+        assert_eq!(run["error"]["code"], "eula_required");
+    }
+
+    let patch = send_req_wait_reply(
+        &mut conn,
+        3,
+        "settings.patch",
+        serde_json::json!({ "autoAcceptEula": true }),
+        &mut events,
+    );
+    assert_eq!(patch["ok"], true);
+
+    fs::write(
+        &settings_path,
+        serde_json::json!({
+            "autoAcceptEula": false,
+            "customToolsDirectory": fake_dir.path().to_string_lossy(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let _ = fs::remove_file(lock_dir.join("runs.log"));
+
+    let launch = send_req_wait_reply(
+        &mut conn,
+        4,
+        "tool.launch",
+        serde_json::json!({
+            "toolId": "procexp",
+            "arguments": "-hello"
+        }),
+        &mut events,
+    );
+    assert_eq!(launch["ok"], true, "launch failed: {launch}");
+    let log_deadline = Instant::now() + Duration::from_secs(5);
+    let log_text = loop {
+        let s = fs::read_to_string(lock_dir.join("runs.log")).unwrap_or_default();
+        if s.contains("-hello") {
+            break s;
+        }
+        assert!(
+            Instant::now() < log_deadline,
+            "fake procexp did not log launch args; log={s:?}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert!(
+        !log_text.contains("-accepteula"),
+        "very next detached tool.launch still passed -accepteula: {log_text:?}"
+    );
+}
+
+#[test]
+fn live_monitor_inspector_and_end_process_read_a_manual_eula_off_first() {
+    let inst = unique_instance("eularequests");
+    let identity = RunnerIdentity::current(Some(inst.clone())).unwrap();
+    let _app_guard = TempPathGuard::new(identity.app_data_dir());
+    fs::create_dir_all(identity.app_data_dir()).unwrap();
+    let settings_path = identity.app_data_dir().join("settings.json");
+
+    let _runner = spawn_fake_tools_runner(&inst);
+    let mut conn = connect_with_retry(&identity.pipe_name(), Duration::from_secs(8));
+    let mut events = Vec::new();
+    let hello = serde_json::json!({ "role": "client", "protocolVersion": PROTOCOL_VERSION });
+    assert_eq!(send_req_wait_reply(&mut conn, 1, "hello", hello, &mut events)["ok"], true);
+
+    let pid = std::process::id();
+    let requests = [
+        ("monitor.set", serde_json::json!({ "section": "none" })),
+        ("monitor.inspect", serde_json::json!({ "sessionId": 1, "pid": pid, "gen": 1, "facets": ["overview"] })),
+        ("monitor.kill", serde_json::json!({ "pid": pid, "confirmed": true })),
+    ];
+    for (i, (request, data)) in requests.into_iter().enumerate() {
+        let id = 10 * (i as u64 + 1);
+        let on = serde_json::json!({ "autoAcceptEula": true });
+        let patched = send_req_wait_reply(&mut conn, id, "settings.patch", on, &mut events);
+        assert_eq!(patched["data"]["autoAcceptEula"], true, "{request}");
+        events.clear();
+        fs::write(&settings_path, r#"{ "autoAcceptEula": false }"#).unwrap();
+
+        send_req_wait_reply(&mut conn, id + 1, request, data, &mut events);
+
+        let changed = events.iter().find(|event| event["type"] == "settings.changed");
+        assert_eq!(
+            changed.map(|event| &event["data"]["autoAcceptEula"]),
+            Some(&serde_json::Value::Bool(false)),
+            "{request} started with the old setting"
+        );
+    }
 }

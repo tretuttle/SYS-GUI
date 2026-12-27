@@ -5,11 +5,18 @@
     <InstallerPlatform>x64</InstallerPlatform>
     <AppVersion Condition="'$(AppVersion)' == ''">1.0.0.0</AppVersion>
     <MsiPath Condition="'$(MsiPath)' == ''">$(MSBuildThisFileDirectory)..\SysHub.Msi\bin\x64\Release\SysHub-x64.msi</MsiPath>
-    <RunnerExePath Condition="'$(RunnerExePath)' == ''">$(MSBuildThisFileDirectory)..\..\publish\win-x64\SysHub.exe</RunnerExePath>
-    <DefineConstants>AppVersion=$(AppVersion);MsiPath=$(MsiPath);RunnerExePath=$(RunnerExePath)</DefineConstants>
-    <!-- AcquireSysinternals intentionally runs PerMachine="no" (user context) so WinGet / Microsoft Store succeeds -->
-    <SuppressSpecificWarnings>1140</SuppressSpecificWarnings>
+    <LicenseFile>$(IntermediateOutputPath)LicenseAndDisclaimer.txt</LicenseFile>
+    <DefineConstants>AppVersion=$(AppVersion);MsiPath=$(MsiPath);LicenseFile=$(LicenseFile)</DefineConstants>
   </PropertyGroup>
+
+  <Target Name="GenerateLicensePayload" BeforeTargets="BeforeBuild">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <WriteLinesToFile
+        File="$(LicenseFile)"
+        Lines="$([MSBuild]::Escape($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\LICENSE').TrimEnd())));;---;;$([MSBuild]::Escape($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\DISCLAIMER.md').TrimEnd())))"
+        Overwrite="true"
+        Encoding="UTF-8" />
+  </Target>
 
   <ItemGroup>
     <PackageReference Include="WixToolset.Bal.wixext" Version="5.0.2" />

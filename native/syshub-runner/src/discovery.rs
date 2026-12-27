@@ -12,12 +12,11 @@ use windows_sys::Win32::Storage::Packaging::Appx::{
 use crate::catalog::{Catalog, CatalogEntry, CategoryMeta, CommandPreset};
 use crate::launch::find_windows_terminal_exe;
 use crate::settings::HubSettings;
+use crate::trust::{Elevation, SUITE_FAMILY, WINGET_SUITE_FOLDER, is_package_of};
 use crate::win32::{
     from_wide_ptr, get_file_version_string, is_path_strictly_inside, local_app_data_directory,
     program_files_directory, program_files_x86_directory, to_wide,
 };
-
-const STORE_PACKAGE_FAMILY: &str = "Microsoft.SysinternalsSuite_8wekyb3d8bbwe";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,6 +63,9 @@ pub struct ToolInfo {
     pub file_version: String,
     pub is_installed: bool,
     pub is_pinned: bool,
+    /// What a start as administrator would get. The runner checks it after it sends the catalog.
+    #[serde(default)]
+    pub elevation: Elevation,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +74,9 @@ pub struct DiscoverySnapshot {
     pub install_info: SuiteInstallInfo,
     pub categories: Vec<CategoryMeta>,
     pub tools: Vec<ToolInfo>,
+    /// Whether the window may start the runner again as administrator.
+    #[serde(default)]
+    pub restart_as_administrator: Elevation,
 }
 
 impl DiscoverySnapshot {
@@ -93,12 +98,12 @@ impl DiscoverySnapshot {
 }
 
 #[cfg(not(feature = "test-elevated-custom-dir"))]
-fn allow_custom_tools_directory(is_elevated: bool) -> bool {
+pub fn allow_custom_tools_directory(is_elevated: bool) -> bool {
     !is_elevated
 }
 
 #[cfg(feature = "test-elevated-custom-dir")]
-fn allow_custom_tools_directory(is_elevated: bool) -> bool {
+pub fn allow_custom_tools_directory(is_elevated: bool) -> bool {
     !is_elevated
         || std::env::var_os("SYSHUB_TEST_ALLOW_ELEVATED_CUSTOM_DIR").as_deref()
             == Some(std::ffi::OsStr::new("1"))
@@ -183,6 +188,7 @@ pub fn discover_in_env(
                     },
                     categories: catalog.categories.clone(),
                     tools: Vec::new(),
+                    restart_as_administrator: Elevation::Unchecked,
                 };
             }
             install_location = Some(p);
@@ -193,7 +199,7 @@ pub fn discover_in_env(
     if install_location.is_none()
         && env.probe_appmodel_store
         && let Some((full_name, pkg_path)) = find_appmodel_package_paths(
-            STORE_PACKAGE_FAMILY,
+            SUITE_FAMILY,
             env.program_files.as_deref(),
             is_elevated,
         )
@@ -203,7 +209,7 @@ pub fn discover_in_env(
         version = extract_version_from_package_full_name(&full_name)
             .unwrap_or_else(|| "Store".to_string());
         is_store = true;
-        package_family_name = STORE_PACKAGE_FAMILY.to_string();
+        package_family_name = SUITE_FAMILY.to_string();
         package_full_name = full_name;
         signature_status = if pkg_path.join("AppxSignature.p7x").exists() {
             "Microsoft Store Signed (AppxSignature.p7x)".to_string()
@@ -219,7 +225,7 @@ pub fn discover_in_env(
         version = extract_version_from_package_full_name(&full_name)
             .unwrap_or_else(|| "Store".to_string());
         is_store = true;
-        package_family_name = STORE_PACKAGE_FAMILY.to_string();
+        package_family_name = SUITE_FAMILY.to_string();
         package_full_name = full_name;
         signature_status = "Microsoft Store Package".to_string();
         install_location = Some(pkg_path);
@@ -294,6 +300,7 @@ pub fn discover_in_env(
             },
             categories: catalog.categories.clone(),
             tools: Vec::new(),
+            restart_as_administrator: Elevation::Unchecked,
         };
     };
 
@@ -359,6 +366,7 @@ pub fn discover_in_env(
         },
         categories: catalog.categories.clone(),
         tools: discovered,
+        restart_as_administrator: Elevation::Unchecked,
     }
 }
 
@@ -383,33 +391,6 @@ pub fn is_strictly_inside_windowsapps(candidate: &Path, program_files: &Path) ->
         return false;
     };
     is_path_strictly_inside(&canon_candidate, &canon_win_apps)
-}
-
-pub fn is_path_in_admin_protected_root(
-    candidate: &Path,
-    program_files: Option<&Path>,
-    program_files_x86: Option<&Path>,
-) -> bool {
-    if !candidate.is_file() {
-        return false;
-    }
-    if let Some(pf) = program_files {
-        if is_strictly_inside_windowsapps(candidate, pf) {
-            return true;
-        }
-        if is_strictly_inside_dir(candidate, &pf.join("WinGet").join("Packages")) {
-            return true;
-        }
-        if is_strictly_inside_dir(candidate, &pf.join("Sysinternals")) {
-            return true;
-        }
-    }
-    if let Some(pf86) = program_files_x86
-        && is_strictly_inside_dir(candidate, &pf86.join("Sysinternals"))
-    {
-        return true;
-    }
-    false
 }
 
 pub fn find_appmodel_package_paths(
@@ -505,9 +486,10 @@ fn query_package_path(full_name: &str) -> Option<PathBuf> {
     }
 }
 
+/// Finds the packages of `family` by their folders in `WindowsApps`, newest first.
 pub fn find_windowsapps_glob_packages(
     program_files: Option<&Path>,
-    prefix_lower: &str,
+    family: &str,
 ) -> Vec<(String, PathBuf)> {
     let Some(pf) = program_files else {
         return Vec::new();
@@ -520,7 +502,7 @@ pub fn find_windowsapps_glob_packages(
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        if name.to_ascii_lowercase().starts_with(prefix_lower)
+        if is_package_of(&path, &[family])
             && path.is_dir()
             && is_strictly_inside_windowsapps(&path, pf)
         {
@@ -532,20 +514,20 @@ pub fn find_windowsapps_glob_packages(
 }
 
 fn find_store_package_via_windowsapps_glob(env: &DiscoveryEnvironment) -> Option<(String, PathBuf)> {
-    find_windowsapps_glob_packages(env.program_files.as_deref(), "microsoft.sysinternalssuite_")
+    find_windowsapps_glob_packages(env.program_files.as_deref(), SUITE_FAMILY)
         .into_iter()
         .find(|(_, path)| dir_has_catalog_tools(path))
 }
 
-fn find_winget_portable_in_root(packages_dir: &Path) -> Option<(String, PathBuf)> {
+pub fn find_winget_portable_in_root(packages_dir: &Path) -> Option<(String, PathBuf)> {
     let entries = fs::read_dir(packages_dir).ok()?;
     let mut candidates: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
         if name
-            .to_ascii_lowercase()
-            .starts_with("microsoft.sysinternals.suite")
+            .get(..WINGET_SUITE_FOLDER.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(WINGET_SUITE_FOLDER))
             && path.is_dir()
             && dir_has_catalog_tools(&path)
         {
@@ -873,6 +855,7 @@ fn build_tool_info(
         file_version,
         is_installed: exists,
         is_pinned,
+        elevation: Elevation::Unchecked,
     }
 }
 
@@ -959,12 +942,13 @@ fn scan_tools_directory(
             .to_string();
         let icon_path = resolve_icon_path(resources_dir, &canonical_id, None);
 
+        // Only the package manifest registers an alias with Windows.
         discovered.push(build_tool_info(
             canonical_id,
             display_name,
-            exe_name.clone(),
-            &preferred,
             exe_name,
+            &preferred,
+            String::new(),
             is_gui,
             false,
             entry,
@@ -1019,18 +1003,6 @@ fn resolve_icon_path(resources_dir: &Path, tool_id: &str, manifest_icon_rel: Opt
         let by_id = resources_dir.join(format!("{tool_id}-AppIcon.altform-unplated.png"));
         if by_id.is_file() {
             return Some(by_id.to_string_lossy().into_owned());
-        }
-    }
-
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(exe_dir) = exe.parent()
-    {
-        let cli_icon = exe_dir
-            .join("Assets")
-            .join("CliIcons")
-            .join(format!("{}.png", tool_id.to_ascii_lowercase()));
-        if cli_icon.is_file() {
-            return Some(cli_icon.to_string_lossy().into_owned());
         }
     }
 

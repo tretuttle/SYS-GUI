@@ -1,0 +1,125 @@
+{
+  "window": { "width": 1280, "height": 860 },
+  "framesPerSecond": 30,
+  "backdrop": { "dark": "#202020", "light": "#E8E8E8" },
+  "formats": {
+    ".png": { "maxBytes": 600000 },
+    ".gif": { "maxBytes": 5000000, "framesPerSecond": 15 },
+    ".mp4": { "maxBytes": 3000000, "framesPerSecond": 30 }
+  },
+  "maxTotalBytes": 30000000,
+  "standIns": ["pslist", "PsInfo", "tcpvcon", "sigcheck", "Listdlls", "handle"],
+  "shots": [
+    {
+      "id": "home",
+      "steps": [
+        { "do": "navigate", "target": "home" },
+        { "do": "await", "target": "catalog" }
+      ],
+      "stills": { "dark": "screens/home-dark.png", "light": "screens/home-light.png" }
+    },
+    {
+      "id": "all-tools",
+      "steps": [
+        { "do": "navigate", "target": "all" },
+        { "do": "await", "target": "catalog" }
+      ],
+      "stills": { "dark": "screens/all-tools-dark.png", "light": "screens/all-tools-light.png" }
+    },
+    {
+      "id": "tool-detail",
+      "steps": [
+        { "do": "navigate", "target": "tool:PsInfo", "value": "-nobanner" },
+        { "do": "await", "target": "run-finished" },
+        { "do": "reveal", "target": "ConsolePanel" }
+      ],
+      "stills": { "dark": "screens/tool-detail-dark.png", "light": "screens/tool-detail-light.png" }
+    },
+    {
+      "id": "live-monitor",
+      "steps": [
+        { "do": "navigate", "target": "monitor" },
+        { "do": "sample", "value": "16" }
+      ],
+      "stills": { "dark": "screens/live-monitor-dark.png", "light": "screens/live-monitor-light.png" },
+      "clip": {
+        "theme": "dark",
+        "seconds": 16,
+        "beats": [
+          { "at": 6.5, "do": "inspect", "target": "powershell" },
+          { "at": 7.5, "do": "await", "target": "inspection" },
+          { "at": 10.5, "do": "choose", "target": "InspectorTabs", "value": "DllsTabItem" },
+          { "at": 11.0, "do": "await", "target": "modules" }
+        ],
+        "files": ["clips/live-monitor.gif", "clips/live-monitor.mp4"]
+      }
+    },
+    {
+      "id": "process-inspector",
+      "steps": [
+        { "do": "navigate", "target": "monitor" },
+        { "do": "sample", "value": "16" },
+        { "do": "inspect", "target": "powershell" },
+        { "do": "await", "target": "inspection" }
+      ],
+      "stills": { "dark": "screens/process-inspector-dark.png", "light": "screens/process-inspector-light.png" }
+    },
+    {
+      "id": "connections",
+      "steps": [
+        { "do": "navigate", "target": "monitor" },
+        { "do": "choose", "target": "SectionTabs", "value": "ConnectionsTab" },
+        { "do": "await", "target": "connections" }
+      ],
+      "stills": { "dark": "screens/connections-dark.png", "light": "screens/connections-light.png" }
+    },
+    {
+      "id": "settings",
+      "steps": [
+        { "do": "navigate", "target": "settings" },
+        { "do": "await", "target": "catalog" }
+      ],
+      "stills": { "dark": "screens/settings-dark.png", "light": "screens/settings-light.png" }
+    },
+    {
+      "id": "tour",
+      "steps": [
+        { "do": "navigate", "target": "all" },
+        { "do": "navigate", "target": "tool:PsInfo" },
+        { "do": "navigate", "target": "home" },
+        { "do": "await", "target": "catalog" }
+      ],
+      "clip": {
+        "theme": "dark",
+        "seconds": 12,
+        "beats": [
+          { "at": 1.8, "do": "navigate", "target": "all" },
+          { "at": 3.6, "do": "scroll", "value": "0.8" },
+          { "at": 5.6, "do": "navigate", "target": "tool:PsInfo", "value": "-nobanner" },
+          { "at": 7.2, "do": "reveal", "target": "ConsolePanel" },
+          { "at": 7.4, "do": "await", "target": "run-finished" }
+        ],
+        "files": ["clips/tour.gif", "clips/tour.mp4"]
+      }
+    },
+    {
+      "id": "inline-cli",
+      "steps": [
+        { "do": "navigate", "target": "tool:sigcheck" },
+        { "do": "reveal", "target": "ConsolePanel" }
+      ],
+      "clip": {
+        "theme": "dark",
+        "seconds": 12,
+        "beats": [
+          { "at": 0.8, "do": "type", "target": "ArgumentsTextBox", "value": "-nobanner -e C:\\Windows\\System32\\drivers" },
+          { "at": 3.0, "do": "press", "target": "RunButton" },
+          { "at": 3.4, "do": "await", "target": "console-full" },
+          { "at": 3.4, "do": "reveal", "target": "ConsolePanel" },
+          { "at": 4.0, "do": "await", "target": "run-finished" }
+        ],
+        "files": ["clips/inline-cli.gif", "clips/inline-cli.mp4"]
+      }
+    }
+  ]
+}

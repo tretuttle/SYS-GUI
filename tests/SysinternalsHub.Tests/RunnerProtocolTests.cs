@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using SysinternalsHub.Models;
 using SysinternalsHub.Services;
@@ -582,8 +583,7 @@ public sealed class RunnerProtocolTests
             "signature": "sigcheck -nobanner -q -c -utf8 \"C:\\Program Files\\App\\app.exe\"",
             "dlls": "Listdlls 1234 -nobanner",
             "handles": "handle -a -g -v -p 1234 -nobanner",
-            "kill": "pskill -nobanner 1234",
-            "killTree": "pskill -t -nobanner 1234"
+            "kill": "pskill -nobanner 1234"
           }
         }
         """;
@@ -614,18 +614,95 @@ public sealed class RunnerProtocolTests
         Assert.Single(inspect.Handles.Rows);
         Assert.Equal("0x44", inspect.Handles.Rows[0].Handle);
 
-        Assert.Equal("pskill -t -nobanner 1234", inspect.CliCommands.KillTree);
+        Assert.Equal("pskill -nobanner 1234", inspect.CliCommands.Kill);
 
         var cancelReply = JsonSerializer.Deserialize<RunnerMonitorInspectCancelReply>("""{"cancelled":true}""", RunnerProtocol.JsonOptions)!;
         Assert.True(cancelReply.Cancelled);
 
         var killReply = JsonSerializer.Deserialize<RunnerMonitorKillReply>(
-            """{"pid":1234,"tree":true,"exitCode":0,"cliCommand":"pskill -t -nobanner 1234","message":"Killed tree"}""",
+            """{"pid":1234,"tree":true,"exitCode":0,"cliCommand":"","message":"Killed tree"}""",
             RunnerProtocol.JsonOptions)!;
         Assert.Equal(1234u, killReply.Pid);
         Assert.True(killReply.Tree);
         Assert.Equal(0, killReply.ExitCode);
-        Assert.Equal("pskill -t -nobanner 1234", killReply.CliCommand);
+        Assert.Equal(string.Empty, killReply.CliCommand);
         Assert.Equal("Killed tree", killReply.Message);
+    }
+
+    [Theory]
+    [InlineData("""{"status":"ready","verified":"Signed","isSigned":true}""", ProcessSignatureVerdict.Signed)]
+    [InlineData("""{"status":"ready","verified":"Unsigned","isSigned":false}""", ProcessSignatureVerdict.Unsigned)]
+    [InlineData("""{"status":"ready","verified":"A certificate was explicitly revoked by its issuer.","isSigned":false}""", ProcessSignatureVerdict.NotConfirmed)]
+    [InlineData("""{"status":"ready","isSigned":false}""", ProcessSignatureVerdict.NotConfirmed)]
+    [InlineData("""{"status":"timeout","errorCode":"timeout","isSigned":false}""", ProcessSignatureVerdict.NotConfirmed)]
+    public void InspectSignature_IsOnlyUnsignedWhenWindowsSaysSo(string json, ProcessSignatureVerdict expected)
+        => Assert.Equal(expected, JsonSerializer.Deserialize<RunnerInspectSignatureDto>(json, RunnerProtocol.JsonOptions)!.Verdict);
+
+    [Theory]
+    [InlineData("""{"status":"ready","verified":"Signed","isSigned":true,"runningFileNotConfirmed":true}""", true)]
+    [InlineData("""{"status":"ready","verified":"Signed","isSigned":true}""", null)]
+    public void InspectSignature_IsSignedWithOrWithoutAConfirmedRunningFile(string json, bool? notConfirmed)
+    {
+        var signature = JsonSerializer.Deserialize<RunnerInspectSignatureDto>(json, RunnerProtocol.JsonOptions)!;
+
+        Assert.Equal(ProcessSignatureVerdict.Signed, signature.Verdict);
+        Assert.Equal(notConfirmed, signature.RunningFileNotConfirmed);
+    }
+
+    [Theory]
+    [InlineData("""{"imagePath":"C:\\Tools\\demo.exe.old","startImagePath":"\\Device\\HarddiskVolume3\\Tools\\demo.exe","creationTime":"134000000000000001"}""", @"\Device\HarddiskVolume3\Tools\demo.exe", "134000000000000001")]
+    [InlineData("""{"imagePath":"C:\\Tools\\demo.exe.old"}""", null, null)]
+    public void InspectReply_ReadsWithOrWithoutThePathTheProcessStartedFrom(string json, string? startedFrom, string? creationTime)
+    {
+        var reply = JsonSerializer.Deserialize<RunnerMonitorInspectReply>(json, RunnerProtocol.JsonOptions)!;
+
+        Assert.Equal((@"C:\Tools\demo.exe.old", startedFrom, creationTime), (reply.ImagePath, reply.StartImagePath, reply.CreationTime));
+    }
+
+    [Theory]
+    [InlineData("n/a", null)]
+    [InlineData(" N/A ", null)]
+    [InlineData("", null)]
+    [InlineData("n/a Software", "n/a Software")]
+    [InlineData("Contoso", "Contoso")]
+    public void InspectSignature_HasNoValueWhereSigcheckPrintsNone(string printed, string? expected)
+    {
+        string[] fields = ["publisher", "company", "description", "product", "productVersion", "fileVersion", "date"];
+        string json = JsonSerializer.Serialize(fields.ToDictionary(name => name, _ => printed));
+
+        var signature = JsonSerializer.Deserialize<RunnerInspectSignatureDto>(json, RunnerProtocol.JsonOptions)!;
+
+        string?[] read = [signature.Publisher, signature.Company, signature.Description, signature.Product, signature.ProductVersion, signature.FileVersion, signature.Date];
+        Assert.All(read, value => Assert.Equal(expected, value));
+    }
+
+    [Theory]
+    [InlineData("kernel", ProcessInspectRestriction.Kernel)]
+    [InlineData("protected_process", ProcessInspectRestriction.ProtectedProcess)]
+    [InlineData("elevation_required", ProcessInspectRestriction.ElevationRequired)]
+    [InlineData("access_denied", ProcessInspectRestriction.AccessDenied)]
+    [InlineData("reason_from_a_newer_runner", ProcessInspectRestriction.AccessDenied)]
+    public void InspectRestriction_ParsesToItsMemberAndRoundTripsItsWireValue(string wire, ProcessInspectRestriction expected)
+    {
+        string json = $$"""{"sessionId":7,"pid":1234,"gen":2,"processState":"alive","isProtected":false,"cliCommands":{},"restriction":"{{wire}}"}""";
+        var reply = JsonSerializer.Deserialize<RunnerMonitorInspectReply>(json, RunnerProtocol.JsonOptions)!;
+        Assert.Equal(expected, reply.RestrictionKind);
+
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(reply, RunnerProtocol.JsonOptions));
+        Assert.Equal(wire, doc.RootElement.GetProperty("restriction").GetString());
+        Assert.False(doc.RootElement.TryGetProperty("restrictionKind", out _));
+    }
+
+    [Fact]
+    public void InspectRestriction_WhenAbsentOrEmpty_MeansNothingRestrictsInspection()
+    {
+        const string absentJson = """{"sessionId":7,"pid":1234,"gen":2,"processState":"alive","isProtected":false,"cliCommands":{}}""";
+        var absent = JsonSerializer.Deserialize<RunnerMonitorInspectReply>(absentJson, RunnerProtocol.JsonOptions)!;
+        Assert.Equal(ProcessInspectRestriction.None, absent.RestrictionKind);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(absent, RunnerProtocol.JsonOptions));
+        Assert.False(doc.RootElement.TryGetProperty("restriction", out _));
+
+        var empty = JsonSerializer.Deserialize<RunnerMonitorInspectReply>("""{"restriction":""}""", RunnerProtocol.JsonOptions)!;
+        Assert.Equal(ProcessInspectRestriction.None, empty.RestrictionKind);
     }
 }

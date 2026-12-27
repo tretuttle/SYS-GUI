@@ -1,4 +1,4 @@
-export const title = "RunnerClient Lifecycle (Fixed Wave 6c - C1/C3/C4/C5 Guarded Enum)";
+export const title = "RunnerClient Lifecycle (Fixed - Guarded State Enum, Private Handshake, Stale-Reader Guard)";
 
 export const colors = {
   idle: "blue",
@@ -79,7 +79,7 @@ export const step = (action, from, to) => {
     case "StartInitialConnect":
       return "start initial connect";
     case "InitialHelloSucceeds":
-      return "initial hello ok (publish pipe, clear C1 flag)";
+      return "initial hello ok (publish pipe, clear reconnect flag)";
     case "InitialHelloTransientFail":
     case "InitialRetryConnect":
       return "retry transient initial failure";
@@ -96,16 +96,16 @@ export const step = (action, from, to) => {
     case "ReadLoopIgnored":
       return from.readerPending === "Current"
         ? "reader drop ignored while terminated"
-        : "stale reader ignored (no C1 mutation)";
+        : "stale reader ignored (no reconnect flag mutation)";
     case "ReconnectOpenPipe":
     case "ReconnectTransientFail":
       return "retry reconnect attempt";
     case "ReconnectSucceeds":
-      return "reconnect ok (publish pipe, clear C1 flag)";
+      return "reconnect ok (publish pipe, clear reconnect flag)";
     case "ReconnectFatalReject":
       return "fatal rejection during reconnect";
     case "ReconnectRunnerDeadOneShot":
-      return "runner dead, one-shot terminate (C4)";
+      return "runner dead, one-shot terminate";
     case "RunnerExits":
       return from.connState === "Connected" && from.pipeStatus === "PublishedActive"
         ? "runner exits (pipe drops)"

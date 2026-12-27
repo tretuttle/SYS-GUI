@@ -1,0 +1,24 @@
+name: Feature request
+description: Suggest a change to SysHub.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: SysHub launches the Sysinternals tools and shows their output. A change to a tool itself is Microsoft's to make, so suggest it on the [Sysinternals forum](https://learn.microsoft.com/answers/tags/435/sysinternals).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the task and what gets in the way today. Name the Sysinternals tools that you use for it.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should SysHub do?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What do you do instead today?

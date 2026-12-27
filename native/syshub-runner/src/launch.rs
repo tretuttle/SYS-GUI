@@ -9,25 +9,25 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::discovery::{
-    DiscoverySnapshot, ToolInfo, find_appmodel_package_path, find_windowsapps_glob_packages,
-    is_path_in_admin_protected_root,
+    DiscoverySnapshot, ToolInfo, allow_custom_tools_directory, find_appmodel_package_path,
+    find_windowsapps_glob_packages,
 };
 use crate::settings::HubSettings;
+use crate::trust::{TrustRule, WINDOWS_TERMINAL_FAMILIES, check_tool};
 use crate::win32::{
-    local_app_data_directory, program_files_directory, program_files_x86_directory,
-    system_directory, to_wide, windows_directory,
+    local_app_data_directory, program_files_directory, system_directory, to_wide,
+    windows_directory,
 };
 
-const WT_PACKAGE_FAMILIES: [&str; 2] = [
-    "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
-    "Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe",
-];
+/// How many UTF-16 units `cmd.exe` reads, its own quoted path included. It starts nothing from a
+/// longer line.
+const MAX_CMD_LINE: usize = 8191;
 
 pub const MICROSOFT_STORE_URI: &str = "ms-windows-store://pdp/?productid=9P7KNL5RWT25";
 pub const MICROSOFT_STORE_WEB_URL: &str = "https://apps.microsoft.com/detail/9P7KNL5RWT25";
 pub const OFFICIAL_LICENSE_URL: &str = "https://learn.microsoft.com/en-us/sysinternals/license-terms";
 pub const OFFICIAL_DOCS_URL: &str = "https://learn.microsoft.com/en-us/sysinternals/";
-pub const GITHUB_REPO_URL: &str = "https://github.com/tretuttle/SysHub";
+pub const GITHUB_REPO_URL: &str = "https://github.com/tretuttle/SYS-GUI";
 
 #[derive(Debug, Clone)]
 pub enum LaunchError {
@@ -111,10 +111,16 @@ pub fn quote_windows_arg(arg: &str) -> String {
     out
 }
 
+/// Returns `None` when `is_elevated` is true, so that an elevated SysHub tells its pages that terminals
+/// open in Command Prompt.
+///
+/// A terminal that runs as administrator gets none. Windows Terminal reads its settings from the
+/// user's profile, also while it runs. Every program of the user can bind a key there to a command,
+/// which would then run as administrator.
 pub fn find_windows_terminal_exe(is_elevated: bool) -> Option<PathBuf> {
-    let pf = program_files_directory();
+    let program_files = program_files_directory();
     let local = local_app_data_directory();
-    find_windows_terminal_exe_in(is_elevated, pf.as_deref(), local.as_deref(), true)
+    find_windows_terminal_exe_in(is_elevated, program_files.as_deref(), local.as_deref(), true)
 }
 
 pub fn find_windows_terminal_exe_in(
@@ -123,9 +129,10 @@ pub fn find_windows_terminal_exe_in(
     local_app_data: Option<&Path>,
     probe_appmodel: bool,
 ) -> Option<PathBuf> {
-    if !is_elevated
-        && let Some(local) = local_app_data
-    {
+    if is_elevated {
+        return None;
+    }
+    if let Some(local) = local_app_data {
         let alias = local
             .join("Microsoft")
             .join("WindowsApps")
@@ -135,44 +142,96 @@ pub fn find_windows_terminal_exe_in(
         }
     }
 
-    if probe_appmodel {
-        for family in WT_PACKAGE_FAMILIES {
-            if let Some((_, pkg_dir)) =
-                find_appmodel_package_path(family, program_files, is_elevated)
-            {
-                let wt = pkg_dir.join("wt.exe");
-                if wt.is_file() {
-                    return Some(wt);
-                }
-            }
-        }
-    }
+    WINDOWS_TERMINAL_FAMILIES.into_iter().find_map(|family| {
+        let from_appmodel = probe_appmodel
+            .then(|| find_appmodel_package_path(family, program_files, false))
+            .flatten();
+        from_appmodel
+            .into_iter()
+            .chain(find_windowsapps_glob_packages(program_files, family))
+            .map(|(_, package)| package.join("wt.exe"))
+            .find(|wt| wt.is_file())
+    })
+}
 
-    for (_, pkg_dir) in find_windowsapps_glob_packages(program_files, "microsoft.windowsterminal_")
-    {
-        let wt = pkg_dir.join("wt.exe");
-        if wt.is_file() {
-            return Some(wt);
-        }
-    }
+/// Rewrites a tool's arguments so that `cmd.exe` hands them over as typed and runs nothing else.
+///
+/// Arguments without `&`, `|`, `<`, `>`, `^`, or `%` stay as they are. In all others, a caret goes
+/// before each of those characters, before each double quote, and before the character after each
+/// `%`. Escaped quotes never start quoted text, in which a caret would be an ordinary character.
+/// The caret after a `%` makes `cmd.exe` look up a name that starts with a caret, which only a variable
+/// made on purpose has. For an elevated terminal, see `find_variable`. A caret before the `%` is not
+/// enough, because `%OS:Windows_NT=&calc&%` is replaced before any caret is read.
+/// Parentheses need no caret, because they only group commands where a command can start. For `!`,
+/// see `cmd_switches`.
+///
+/// A line break has no escape. `cmd.exe` ignores the text after a line feed, and it deletes carriage
+/// returns. It hands over the other control characters, but nobody can see that they are there.
+fn escape_cmd_arguments(args: &str) -> Result<String, LaunchError> {
+    const SPECIAL: [char; 6] = ['&', '|', '<', '>', '^', '%'];
 
-    None
+    if let Some(ch) = args.chars().find(|&ch| ch.is_control() && ch != '\t') {
+        return Err(LaunchError::Failed(match ch {
+            '\r' | '\n' => "SysHub couldn't open the terminal because the arguments contain a line break. Put them on one line and try again.".to_string(),
+            _ => format!(
+                "SysHub couldn't open the terminal because the arguments contain an invisible control character (U+{:04X}). Type them again instead of pasting them.",
+                u32::from(ch)
+            ),
+        }));
+    }
+    if !args.contains(SPECIAL) {
+        return Ok(args.to_string());
+    }
+    let mut escaped = String::with_capacity(args.len() * 2);
+    let mut after_percent = false;
+    for ch in args.chars() {
+        if after_percent || ch == '"' || SPECIAL.contains(&ch) {
+            escaped.push('^');
+        }
+        escaped.push(ch);
+        after_percent = ch == '%';
+    }
+    Ok(escaped)
+}
+
+/// Returns the first text between two percent signs, which `cmd.exe` replaces if it names a variable.
+///
+/// No escape stops that. A program without administrator rights can create a variable with any name in
+/// the user's environment, with carets as well, and the value can hold a command. An elevated terminal
+/// would run it as administrator.
+fn find_variable(command: &str) -> Option<&str> {
+    let start = command.find('%')?;
+    let end = start + 1 + command[start + 1..].find('%')?;
+    Some(&command[start..=end])
+}
+
+/// `/d` skips the command in `HKCU\Software\Microsoft\Command Processor\AutoRun`, which an elevated
+/// `cmd.exe` would run as administrator.
+///
+/// A user can turn on delayed expansion for every `cmd.exe`. It replaces `!NAME!` after the carets
+/// are gone, so only a switch can stop it.
+fn cmd_switches(cmd_line: &str) -> &'static str {
+    if cmd_line.contains('!') {
+        "/d /v:off /k"
+    } else {
+        "/d /k"
+    }
 }
 
 /// Escapes literal `%` characters in `exe_to_run` as `"^%"` so `cmd.exe` does not expand
 /// `%VAR%` sequences inside the executable path (e.g. `C:\a%OS%b\tool.exe`).
-pub fn format_cmd_exe_invocation(exe_to_run: &str, effective_args: &str) -> String {
+pub fn format_cmd_exe_invocation(exe_to_run: &str, escaped_args: &str) -> String {
     let escaped_exe = exe_to_run.replace('%', "\"^%\"");
-    if effective_args.is_empty() {
+    if escaped_args.is_empty() {
         format!("\"{escaped_exe}\"")
     } else {
-        format!("\"{escaped_exe}\" {effective_args}")
+        format!("\"{escaped_exe}\" {escaped_args}")
     }
 }
 
-/// Passes `/d` to disable `HKCU\Software\Microsoft\Command Processor\AutoRun` (critical on elevated launches).
 /// Escapes semicolons (`\;`) and MSVCRT inner quotes/backslashes (`quote_windows_arg`) so `wt.exe`
-/// hands the exact intact executable path and arguments to `cmd.exe /d /k`.
+/// hands the exact intact executable path and arguments to `cmd.exe /d /k`. The title needs the same,
+/// because a package manifest can put any text in a tool's name.
 /// When `cmd_line` has no whitespace (so `wt.exe` will not add outer quotes) and contains cmd.exe
 /// metacharacters or delimiters (`&`, `|`, `^`, `(`, `)`, `<`, `>`, `%`, `!`, `;`, `,`, `=`),
 /// wraps an extra outer quote pair so `cmd.exe /d /k` strips only the outer pair and does not split
@@ -182,7 +241,8 @@ pub fn format_wt_terminal_parameters(
     cmd_exe: &Path,
     cmd_line: &str,
 ) -> String {
-    let title_arg = quote_windows_arg(&format!("Sysinternals: {display_name}"));
+    let title = format!("Sysinternals: {display_name}");
+    let title_arg = quote_windows_arg(&escape_wt_semicolons(&title));
     let cmd_exe_arg = quote_windows_arg(&cmd_exe.to_string_lossy());
     let escaped_cmd = escape_wt_semicolons(cmd_line);
     let has_ws = escaped_cmd.contains([' ', '\t']);
@@ -201,7 +261,8 @@ pub fn format_wt_terminal_parameters(
         escaped_cmd
     };
     let quoted_cmd = quote_windows_arg(&final_cmd);
-    format!("new-tab --title {title_arg} {cmd_exe_arg} /d /k {quoted_cmd}")
+    let switches = cmd_switches(cmd_line);
+    format!("new-tab --title {title_arg} {cmd_exe_arg} {switches} {quoted_cmd}")
 }
 
 pub fn has_help_token(raw_args: &str) -> bool {
@@ -267,9 +328,7 @@ pub fn prepare_tool_launch_with_retry<F>(
 where
     F: FnMut() -> DiscoverySnapshot,
 {
-    let pf = program_files_directory();
-    let pf86 = program_files_x86_directory();
-    prepare_tool_launch_with_retry_in_roots(
+    prepare_tool_launch_by_rule(
         tool_id,
         snapshot,
         settings,
@@ -277,14 +336,13 @@ where
         elevated,
         extra_args,
         force_terminal,
-        pf.as_deref(),
-        pf86.as_deref(),
+        &TrustRule::of_this_pc(),
         rescan,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn prepare_tool_launch_with_retry_in_roots<F>(
+pub fn prepare_tool_launch_by_rule<F>(
     tool_id: &str,
     snapshot: &mut DiscoverySnapshot,
     settings: &HubSettings,
@@ -292,8 +350,7 @@ pub fn prepare_tool_launch_with_retry_in_roots<F>(
     elevated: Option<bool>,
     extra_args: &str,
     force_terminal: bool,
-    program_files: Option<&Path>,
-    program_files_x86: Option<&Path>,
+    rule: &TrustRule,
     mut rescan: F,
 ) -> Result<PreparedShellExec, LaunchError>
 where
@@ -310,7 +367,7 @@ where
         tool = snapshot.find_tool(tool_id).cloned();
     }
 
-    let Some(tool) = tool else {
+    let Some(mut tool) = tool else {
         return Err(LaunchError::Failed(format!("Unknown tool '{tool_id}'.")));
     };
 
@@ -322,31 +379,34 @@ where
     }
 
     let run_elevated = elevated.unwrap_or(settings.default_run_elevated);
-    if run_elevated
-        && !runner_is_elevated
-        && !is_path_in_admin_protected_root(
-            Path::new(&tool.full_executable_path),
-            program_files,
-            program_files_x86,
-        )
-    {
-        return Err(LaunchError::UntrustedElevationPath(format!(
-            "Refusing to elevate '{}' because '{}' is outside admin-protected Program Files directories. Install Sysinternals Suite from Microsoft Store, machine-scope WinGet, or Program Files\\Sysinternals to run as Administrator.",
-            tool.display_name, tool.full_executable_path
-        )));
+    // An elevated runner gives every program it starts its own rights.
+    if run_elevated || runner_is_elevated {
+        let named = PathBuf::from(&tool.full_executable_path);
+        let resolved = check_tool(rule, &named, runner_is_elevated).map_err(|refusal| {
+            let uses_custom_folder = allow_custom_tools_directory(runner_is_elevated)
+                && !settings.custom_tools_directory.trim().is_empty();
+            LaunchError::UntrustedElevationPath(rule.explain_for_tool(
+                &refusal,
+                &tool.display_name,
+                &named,
+                uses_custom_folder,
+            ))
+        })?;
+        tool.full_executable_path = resolved.to_string_lossy().into_owned();
     }
 
     let expanded_args = expand_env_vars(extra_args);
     let is_detached_gui_launcher = tool.id.eq_ignore_ascii_case("regjump");
 
     if force_terminal || (!tool.is_gui && !is_detached_gui_launcher) {
-        return Ok(prepare_terminal_launch(
+        return prepare_terminal_launch(
             &tool,
             &expanded_args,
             runner_is_elevated,
             run_elevated,
             settings,
-        ));
+            rule,
+        );
     }
 
     let args = build_arguments(&expanded_args, settings.auto_accept_eula, tool.skip_eula);
@@ -381,18 +441,47 @@ fn prepare_terminal_launch(
     runner_is_elevated: bool,
     run_elevated: bool,
     settings: &HubSettings,
-) -> PreparedShellExec {
+    rule: &TrustRule,
+) -> Result<PreparedShellExec, LaunchError> {
+    let terminal_is_elevated = runner_is_elevated || run_elevated;
     let effective_args = build_arguments(arguments, settings.auto_accept_eula, tool.skip_eula);
     let exe_to_run = &tool.full_executable_path;
-    let cmd_line = format_cmd_exe_invocation(exe_to_run, &effective_args);
+    let mut cmd_line =
+        format_cmd_exe_invocation(exe_to_run, &escape_cmd_arguments(&effective_args)?);
+    let tool_folder = Path::new(exe_to_run).parent().filter(|_| terminal_is_elevated);
+    // `cmd.exe` looks for a program in the current folder first, and every program of the user can put
+    // one in the profile folder. Windows starts an elevated program in the system folder, whatever
+    // folder it was asked for.
+    if let Some(folder) = tool_folder {
+        let folder = folder.display();
+        // The line names the folder twice, so one percent sign in its path is enough for a variable.
+        if let Some(variable) = find_variable(&format!("{folder} {exe_to_run} {effective_args}")) {
+            return Err(LaunchError::Failed(format!(
+                "SysHub couldn't open the terminal as administrator because it doesn't know the variable \"{variable}\". Another program could define it and run a command as administrator. Type the value itself, or remove a percent sign."
+            )));
+        }
+        cmd_line = format!("cd /d \"{folder}\" && {cmd_line}");
+    }
+    let cmd_exe = resolve_cmd_exe();
+    let cmd_parameters = format!("{} \"{cmd_line}\"", cmd_switches(&cmd_line));
+
+    // Windows Terminal starts the same line, without the quotes around the path of `cmd.exe`.
+    let whole_line = format!("\"{}\" {cmd_parameters}", cmd_exe.display());
+    let length = whole_line.encode_utf16().count();
+    if length > MAX_CMD_LINE {
+        return Err(LaunchError::Failed(format!(
+            "SysHub couldn't open the terminal because the command is too long. It has {length} characters, and Command Prompt reads at most {MAX_CMD_LINE}. Shorten the arguments and try again."
+        )));
+    }
 
     let wt_path = if settings.prefer_windows_terminal {
-        find_windows_terminal_exe(runner_is_elevated || run_elevated)
+        let local = local_app_data_directory();
+        let program_files = rule.program_files.as_deref();
+        find_windows_terminal_exe_in(terminal_is_elevated, program_files, local.as_deref(), true)
     } else {
         None
     };
     let use_wt = wt_path.is_some();
-    let cmd_exe = resolve_cmd_exe();
 
     let verb = if run_elevated {
         Some("runas".to_string())
@@ -408,16 +497,16 @@ fn prepare_terminal_launch(
     } else {
         (
             cmd_exe.to_string_lossy().into_owned(),
-            format!("/d /k \"{cmd_line}\""),
+            cmd_parameters,
         )
     };
 
-    let working_dir = std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
+    let working_dir = tool_folder
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from).filter(|p| p.is_dir()))
         .or_else(|| Some(system_directory()));
 
-    PreparedShellExec {
+    Ok(PreparedShellExec {
         tool_id: tool.id.clone(),
         display_name: tool.display_name.clone(),
         file,
@@ -433,7 +522,7 @@ fn prepare_terminal_launch(
                 "Command Prompt"
             }
         ),
-    }
+    })
 }
 
 pub fn prepare_shell_open_named(

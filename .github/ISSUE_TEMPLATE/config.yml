@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Bug in a Sysinternals tool
+    url: https://learn.microsoft.com/answers/tags/435/sysinternals
+    about: Microsoft makes the Sysinternals tools. Use its forum when a tool misbehaves without SysHub.
+  - name: Vulnerability in SysHub
+    url: https://github.com/tretuttle/SYS-GUI/security/advisories/new
+    about: Report it privately. Do not open a public issue.
+  - name: Question or idea
+    url: https://github.com/tretuttle/SYS-GUI/discussions
+    about: Ask how something works, or talk an idea through first.

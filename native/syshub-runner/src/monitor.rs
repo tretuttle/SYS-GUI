@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ const NORMAL_INTERVAL: Duration = Duration::from_secs(2);
 const BACKOFF_INTERVAL: Duration = Duration::from_secs(5);
 const SLOW_SAMPLE_THRESHOLD_MS: u64 = 1000;
 const QUICK_FOLLOWUP_DELAY: Duration = Duration::from_millis(400);
-const PSLIST_TIMEOUT: Duration = Duration::from_secs(5);
+const PSLIST_TIMEOUT: Duration = Duration::from_secs(15);
 const TCPVCON_TIMEOUT: Duration = Duration::from_secs(10);
 const PSINFO_TIMEOUT: Duration = Duration::from_secs(10);
 const SYSTEM_IDLE_PID: u32 = 0;
@@ -174,28 +174,30 @@ impl Drop for MonitorEngine {
     }
 }
 
-#[derive(Debug, Clone)]
-struct PidBaseline {
-    generation: u32,
-    name: String,
-    cpu_seconds: f64,
-    elapsed_seconds: f64,
-}
-
 #[derive(Debug, Clone, Copy)]
-struct CachedTreeMeta {
+struct TreeMeta {
     parent_pid: Option<u32>,
     depth: u32,
     working_set_kb: u64,
 }
 
+#[derive(Debug)]
+struct TrackedPid {
+    generation: u32,
+    name: String,
+    cpu_seconds: f64,
+    elapsed_seconds: f64,
+    cpu_percent: Option<f64>,
+    tree: Option<TreeMeta>,
+}
+
 #[derive(Debug, Default)]
 pub struct ProcessMetricsState {
-    baselines: HashMap<u32, PidBaseline>,
+    tracked: HashMap<u32, TrackedPid>,
     prev_pid4_elapsed: Option<f64>,
-    cached_tree_order: Vec<(u32, u32)>,
-    cached_tree_meta: HashMap<(u32, u32), CachedTreeMeta>,
+    tree_order: Vec<u32>,
     tick_counter: u64,
+    tree_overlap: TreeOverlap,
     pub logical_cores: u32,
     pub physical_memory_gb: Option<f64>,
 }
@@ -203,18 +205,18 @@ pub struct ProcessMetricsState {
 impl ProcessMetricsState {
     pub fn new(logical_cores: u32) -> Self {
         Self {
-            baselines: HashMap::with_capacity(384),
+            tracked: HashMap::with_capacity(384),
             prev_pid4_elapsed: None,
-            cached_tree_order: Vec::new(),
-            cached_tree_meta: HashMap::with_capacity(384),
+            tree_order: Vec::new(),
             tick_counter: 0,
+            tree_overlap: TreeOverlap::default(),
             logical_cores: logical_cores.max(1),
             physical_memory_gb: None,
         }
     }
 
     pub fn should_query_tree(&self) -> bool {
-        self.tick_counter.is_multiple_of(3) || self.cached_tree_order.is_empty()
+        self.tick_counter.is_multiple_of(3) || self.tree_order.is_empty()
     }
 
     pub fn is_first_sample(&self) -> bool {
@@ -222,10 +224,9 @@ impl ProcessMetricsState {
     }
 
     pub fn reset_baselines(&mut self) {
-        self.baselines.clear();
+        self.tracked.clear();
         self.prev_pid4_elapsed = None;
-        self.cached_tree_order.clear();
-        self.cached_tree_meta.clear();
+        self.tree_order.clear();
         self.tick_counter = 0;
     }
 
@@ -242,11 +243,10 @@ impl ProcessMetricsState {
 
         let core_wall_s = self.compute_core_wall_delta(stats);
         let system_cpu_percent = self.compute_system_cpu_percent(core_wall_s, stats);
-        let computed = self.compute_pid_generations_and_cpu(stats, core_wall_s);
-        self.sync_cached_tree(fresh_tree, &computed);
+        self.track_pids(stats, core_wall_s);
+        self.sync_tree(fresh_tree);
 
-        let (rows, total_priv_kb) = self.build_process_rows(stats, &computed);
-        self.update_baselines(&rows);
+        let (rows, total_priv_kb) = self.build_process_rows(stats);
 
         let total_private_gb = ((total_priv_kb as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0;
         let private_memory_percent = self.physical_memory_gb.and_then(|phys| {
@@ -298,7 +298,7 @@ impl ProcessMetricsState {
         match (
             core_wall_s,
             stats.get(&SYSTEM_IDLE_PID),
-            self.baselines.get(&SYSTEM_IDLE_PID),
+            self.tracked.get(&SYSTEM_IDLE_PID),
         ) {
             (Some(cw), Some(idle_cur), Some(idle_prev))
                 if cw > 0.0 && idle_cur.cpu_seconds >= idle_prev.cpu_seconds =>
@@ -311,168 +311,113 @@ impl ProcessMetricsState {
         }
     }
 
-    fn compute_pid_generations_and_cpu(
-        &self,
-        stats: &HashMap<u32, PsListStat>,
-        core_wall_s: Option<f64>,
-    ) -> HashMap<u32, (u32, Option<f64>)> {
-        let mut computed = HashMap::with_capacity(stats.len());
+    fn track_pids(&mut self, stats: &HashMap<u32, PsListStat>, core_wall_s: Option<f64>) {
+        self.tracked.retain(|pid, _| stats.contains_key(pid));
         for (&pid, stat) in stats {
-            let (generation, cpu_pct) = match self.baselines.get(&pid) {
-                Some(prev) => {
-                    let reused = !prev.name.eq_ignore_ascii_case(&stat.name)
-                        || stat.elapsed_seconds + 0.5 < prev.elapsed_seconds
-                        || stat.cpu_seconds + 0.01 < prev.cpu_seconds;
-                    if reused {
-                        (prev.generation.wrapping_add(1), None)
-                    } else {
-                        let pct = match core_wall_s {
-                            Some(cw) if cw > 0.0 && pid != SYSTEM_IDLE_PID => {
-                                let d_cpu = (stat.cpu_seconds - prev.cpu_seconds).max(0.0);
-                                let rounded =
-                                    (((d_cpu / cw) * 100.0).clamp(0.0, 100.0) * 10.0).round()
-                                        / 10.0;
-                                Some(rounded)
-                            }
-                            _ => None,
-                        };
-                        (prev.generation, pct)
-                    }
-                }
-                None => (1, None),
+            let Some(prev) = self.tracked.get_mut(&pid) else {
+                self.tracked.insert(
+                    pid,
+                    TrackedPid {
+                        generation: 1,
+                        name: stat.name.clone(),
+                        cpu_seconds: stat.cpu_seconds,
+                        elapsed_seconds: stat.elapsed_seconds,
+                        cpu_percent: None,
+                        tree: None,
+                    },
+                );
+                continue;
             };
-            computed.insert(pid, (generation, cpu_pct));
+            let reused = !prev.name.eq_ignore_ascii_case(&stat.name)
+                || stat.elapsed_seconds + 0.5 < prev.elapsed_seconds
+                || stat.cpu_seconds + 0.01 < prev.cpu_seconds;
+            if reused {
+                prev.generation = prev.generation.wrapping_add(1);
+                prev.name.clone_from(&stat.name);
+                prev.cpu_percent = None;
+                prev.tree = None;
+            } else {
+                prev.cpu_percent = match core_wall_s {
+                    Some(cw) if cw > 0.0 && pid != SYSTEM_IDLE_PID => {
+                        let d_cpu = (stat.cpu_seconds - prev.cpu_seconds).max(0.0);
+                        Some((((d_cpu / cw) * 100.0).clamp(0.0, 100.0) * 10.0).round() / 10.0)
+                    }
+                    _ => None,
+                };
+            }
+            prev.cpu_seconds = stat.cpu_seconds;
+            prev.elapsed_seconds = stat.elapsed_seconds;
         }
-        computed
     }
 
-    fn sync_cached_tree(
-        &mut self,
-        fresh_tree: Option<Vec<PsListTreeRow>>,
-        computed: &HashMap<u32, (u32, Option<f64>)>,
-    ) {
-        if let Some(tree) = fresh_tree {
-            self.cached_tree_order.clear();
-            self.cached_tree_meta.clear();
-            for tr in tree {
-                if let Some(&(generation, _)) = computed.get(&tr.pid) {
-                    let key = (tr.pid, generation);
-                    if !self.cached_tree_meta.contains_key(&key) {
-                        self.cached_tree_order.push(key);
-                        self.cached_tree_meta.insert(
-                            key,
-                            CachedTreeMeta {
-                                parent_pid: tr.parent_pid,
-                                depth: tr.depth,
-                                working_set_kb: tr.working_set_kb,
-                            },
-                        );
-                    }
-                }
+    fn sync_tree(&mut self, fresh_tree: Option<Vec<PsListTreeRow>>) {
+        let Some(tree) = fresh_tree else {
+            self.tree_order
+                .retain(|pid| self.tracked.get(pid).is_some_and(|t| t.tree.is_some()));
+            return;
+        };
+        self.tree_order.clear();
+        for tracked in self.tracked.values_mut() {
+            tracked.tree = None;
+        }
+        for row in tree {
+            if let Some(tracked) = self.tracked.get_mut(&row.pid)
+                && tracked.tree.is_none()
+            {
+                tracked.tree = Some(TreeMeta {
+                    parent_pid: row.parent_pid,
+                    depth: row.depth,
+                    working_set_kb: row.working_set_kb,
+                });
+                self.tree_order.push(row.pid);
             }
-        } else {
-            self.cached_tree_order.retain(|&(pid, generation)| {
-                computed
-                    .get(&pid)
-                    .is_some_and(|&(cur_gen, _)| cur_gen == generation)
-            });
-            self.cached_tree_meta.retain(|&(pid, generation), _| {
-                computed
-                    .get(&pid)
-                    .is_some_and(|&(cur_gen, _)| cur_gen == generation)
-            });
         }
     }
 
     fn build_process_rows(
         &self,
         stats: &HashMap<u32, PsListStat>,
-        computed: &HashMap<u32, (u32, Option<f64>)>,
     ) -> (Vec<ProcessMonitorRow>, u64) {
-        let live_pids: HashSet<u32> = stats.keys().copied().collect();
-        let mut emitted: HashSet<u32> = HashSet::with_capacity(live_pids.len());
-        let mut rows: Vec<ProcessMonitorRow> = Vec::with_capacity(live_pids.len());
+        let mut rows: Vec<ProcessMonitorRow> = Vec::with_capacity(stats.len());
         let mut total_priv_kb: u64 = 0;
 
-        let mut push_row = |pid: u32,
-                            generation: u32,
-                            cpu_percent: Option<f64>,
-                            meta: Option<CachedTreeMeta>,
-                            stat: &PsListStat| {
-            let (parent_pid, depth, working_set_kb) = match meta {
-                Some(m) => (
-                    m.parent_pid
-                        .filter(|&pp| pp != pid && live_pids.contains(&pp)),
-                    m.depth,
-                    Some(m.working_set_kb),
-                ),
-                None => (None, 0, None),
-            };
+        let mut outside_tree: Vec<u32> = self
+            .tracked
+            .iter()
+            .filter(|(_, t)| t.tree.is_none())
+            .map(|(&pid, _)| pid)
+            .collect();
+        outside_tree.sort_unstable();
 
+        for &pid in self.tree_order.iter().chain(&outside_tree) {
+            let (Some(stat), Some(tracked)) = (stats.get(&pid), self.tracked.get(&pid)) else {
+                continue;
+            };
             if pid != SYSTEM_IDLE_PID {
                 total_priv_kb = total_priv_kb.saturating_add(stat.private_kb);
             }
-
             rows.push(ProcessMonitorRow {
                 pid,
-                generation,
-                parent_pid,
-                depth,
+                generation: tracked.generation,
+                parent_pid: tracked
+                    .tree
+                    .and_then(|t| t.parent_pid)
+                    .filter(|&parent| parent != pid && stats.contains_key(&parent)),
+                depth: tracked.tree.map_or(0, |t| t.depth),
                 name: stat.name.clone(),
                 priority: stat.priority,
                 threads: stat.threads,
                 handles: stat.handles,
                 private_kb: stat.private_kb,
-                working_set_kb,
-                cpu_percent,
+                working_set_kb: tracked.tree.map(|t| t.working_set_kb),
+                cpu_percent: tracked.cpu_percent,
                 cpu_seconds: stat.cpu_seconds,
                 cpu_time: stat.cpu_time.clone(),
                 elapsed_seconds: stat.elapsed_seconds,
             });
-        };
-
-        for &(pid, generation) in &self.cached_tree_order {
-            if let (Some(stat), Some(&(cur_gen, cpu_pct))) = (stats.get(&pid), computed.get(&pid))
-                && cur_gen == generation
-                && emitted.insert(pid)
-            {
-                let meta = self.cached_tree_meta.get(&(pid, generation)).copied();
-                push_row(pid, generation, cpu_pct, meta, stat);
-            }
-        }
-
-        let mut extras: Vec<u32> = live_pids
-            .iter()
-            .copied()
-            .filter(|pid| !emitted.contains(pid))
-            .collect();
-        extras.sort_unstable();
-        for pid in extras {
-            if let (Some(stat), Some(&(generation, cpu_pct))) =
-                (stats.get(&pid), computed.get(&pid))
-            {
-                emitted.insert(pid);
-                push_row(pid, generation, cpu_pct, None, stat);
-            }
         }
 
         (rows, total_priv_kb)
-    }
-
-    fn update_baselines(&mut self, rows: &[ProcessMonitorRow]) {
-        let mut next_baselines: HashMap<u32, PidBaseline> = HashMap::with_capacity(rows.len());
-        for row in rows {
-            next_baselines.insert(
-                row.pid,
-                PidBaseline {
-                    generation: row.generation,
-                    name: row.name.clone(),
-                    cpu_seconds: row.cpu_seconds,
-                    elapsed_seconds: row.elapsed_seconds,
-                },
-            );
-        }
-        self.baselines = next_baselines;
     }
 }
 
@@ -640,7 +585,12 @@ impl PsInfoRetryState {
             self.fail_count = 0;
             self.next_retry = None;
             metrics.physical_memory_gb = None;
+            metrics.tree_overlap = TreeOverlap::default();
         }
+    }
+
+    fn is_untried(&self) -> bool {
+        self.loaded_for_config.is_none() && self.fail_count == 0
     }
 
     fn maybe_refresh(
@@ -798,38 +748,26 @@ fn monitor_thread_main(
     ) {
         psinfo_state.reset_if_config_changed(work.config_version, &mut metrics);
 
-        let psinfo_had_error = if work.mode == MonitorMode::Processes {
-            match psinfo_state.maybe_refresh(
-                &cli_root,
-                &work.config,
-                work.config_version,
-                &work.cancel,
-                &mut metrics,
-                &events_tx,
-            ) {
-                Ok(had_err) => had_err,
-                Err(()) => continue,
-            }
-        } else {
-            false
-        };
-
         if prev_mode != work.mode {
             prev_mode = work.mode;
             current_interval = NORMAL_INTERVAL;
         }
 
-        let was_first = work.mode == MonitorMode::Processes && metrics.is_first_sample();
+        let was_first = work.mode == MonitorMode::Processes
+            && (metrics.is_first_sample() || psinfo_state.is_untried());
         let sample = match work.mode {
-            MonitorMode::Processes => run_processes_sample(
+            MonitorMode::Processes => match run_processes_sample(
                 &cli_root,
-                &work.config,
-                &work.cancel,
+                &shared,
+                &work,
+                &mut psinfo_state,
                 &mut metrics,
                 current_interval,
-                psinfo_had_error,
                 &events_tx,
-            ),
+            ) {
+                Some(sample) => sample,
+                None => continue,
+            },
             MonitorMode::Connections => run_connections_sample(
                 &cli_root,
                 &work.config,
@@ -859,11 +797,7 @@ fn monitor_thread_main(
             continue;
         }
 
-        let wait_duration = if was_first
-            && sample.succeeded
-            && !work.cancel.is_cancelled()
-            && sample.duration_ms <= SLOW_SAMPLE_THRESHOLD_MS
-        {
+        let wait_duration = if was_first && sample.succeeded && !work.cancel.is_cancelled() {
             QUICK_FOLLOWUP_DELAY
         } else {
             current_interval
@@ -972,208 +906,257 @@ fn load_psinfo_hardware(
     }
 }
 
-fn run_processes_sample(
-    cli_root: &OwnedHandle,
-    cfg: &MonitorToolConfig,
-    cancel: &CancelSignal,
-    metrics: &mut ProcessMetricsState,
-    current_interval: Duration,
-    psinfo_had_error: bool,
-    events_tx: &mpsc::Sender<MonitorEvent>,
-) -> SampleOutcome {
-    let Some(pslist_exe) = cfg.pslist_exe.as_deref().filter(|p| p.is_file()) else {
-        emit_status(
-            events_tx,
-            Some(MonitorMode::Processes),
-            MonitorStatusState::MissingTool,
-            Some("pslist"),
-            "pslist.exe not found. Install Microsoft Sysinternals Suite in Settings.",
-        );
-        return SampleOutcome {
-            duration_ms: 0,
-            succeeded: false,
-            tick_clean: false,
-        };
-    };
+enum CaptureFailure {
+    Cancelled,
+    Status(MonitorStatusState, &'static str, String),
+}
 
-    if !check_eula_accepted("PsList", cfg.auto_accept_eula) {
-        emit_status(
-            events_tx,
-            Some(MonitorMode::Processes),
-            MonitorStatusState::EulaRequired,
-            Some("PsList"),
-            "PsList EULA not yet accepted. Enable Auto-Accept EULA in Settings or accept once.",
-        );
-        return SampleOutcome {
-            duration_ms: 0,
-            succeeded: false,
-            tick_clean: false,
-        };
+impl CaptureFailure {
+    fn not_run(tool: &'static str, err: String) -> Self {
+        Self::Status(
+            MonitorStatusState::Error,
+            tool,
+            format!("Failed to run {tool}: {err}"),
+        )
     }
 
-    let start = Instant::now();
-    let stats_args = if cfg.auto_accept_eula {
-        "-nobanner -accepteula"
-    } else {
-        "-nobanner"
-    };
-
-    let stats_cap = match run_capture_with_root(
-        cli_root,
-        pslist_exe,
-        stats_args,
-        None,
-        Some(PSLIST_TIMEOUT),
-        cancel,
-    ) {
-        Ok(c) => c,
-        Err(err) => {
+    fn emit(self, events_tx: &mpsc::Sender<MonitorEvent>) {
+        if let Self::Status(state, tool, message) = self {
             emit_status(
                 events_tx,
                 Some(MonitorMode::Processes),
-                MonitorStatusState::Error,
-                Some("pslist"),
-                format!("Failed to run pslist: {err}"),
+                state,
+                Some(tool),
+                message,
             );
-            return SampleOutcome {
-                duration_ms: start.elapsed().as_millis() as u64,
-                succeeded: false,
-                tick_clean: false,
-            };
+        }
+    }
+}
+
+struct ProcessesCapture {
+    timestamp: String,
+    stats: HashMap<u32, PsListStat>,
+    tree: Option<Result<Vec<PsListTreeRow>, CaptureFailure>>,
+}
+
+/// Whether `pslist -t` may run beside pslist. Every configuration starts as `Unproven`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum TreeOverlap {
+    #[default]
+    Unproven,
+    Allowed,
+    Banned,
+}
+
+impl TreeOverlap {
+    fn after(
+        self,
+        capture: &Result<ProcessesCapture, CaptureFailure>,
+        overlapped: bool,
+        elapsed: Duration,
+    ) -> Self {
+        match capture {
+            _ if self == Self::Banned => self,
+            Err(CaptureFailure::Cancelled)
+            | Ok(ProcessesCapture {
+                tree: None | Some(Err(CaptureFailure::Cancelled)),
+                ..
+            }) => self,
+            // Overlap may have caused the failure, and would then cause it again every time.
+            Err(_) | Ok(ProcessesCapture { tree: Some(Err(_)), .. }) if overlapped => Self::Banned,
+            Ok(ProcessesCapture { tree: Some(Ok(_)), .. }) if elapsed <= PSLIST_TIMEOUT => {
+                Self::Allowed
+            }
+            _ => Self::Unproven,
+        }
+    }
+}
+
+fn capture_pslist(
+    cli_root: &OwnedHandle,
+    pslist_exe: &Path,
+    tool: &'static str,
+    args: &str,
+    cancel: &CancelSignal,
+) -> Result<String, CaptureFailure> {
+    let error = |message| CaptureFailure::Status(MonitorStatusState::Error, tool, message);
+    match run_capture_with_root(cli_root, pslist_exe, args, None, Some(PSLIST_TIMEOUT), cancel) {
+        Ok(cap) if cap.cancelled => Err(CaptureFailure::Cancelled),
+        Ok(cap) if cap.timed_out => Err(error(format!(
+            "{tool} timed out after {}s.",
+            PSLIST_TIMEOUT.as_secs()
+        ))),
+        Ok(cap) if cap.exit_code != 0 => {
+            Err(error(format!("{tool} exited with code {}.", cap.exit_code)))
+        }
+        Ok(cap) => Ok(decode_bytes(&cap.stdout)),
+        Err(err) => Err(CaptureFailure::not_run(tool, err)),
+    }
+}
+
+fn capture_processes(
+    cli_root: &OwnedHandle,
+    cfg: &MonitorToolConfig,
+    cancel: &CancelSignal,
+    tree_due: bool,
+    overlap_tree: bool,
+) -> Result<ProcessesCapture, CaptureFailure> {
+    let Some(pslist_exe) = cfg.pslist_exe.as_deref().filter(|p| p.is_file()) else {
+        return Err(CaptureFailure::Status(
+            MonitorStatusState::MissingTool,
+            "pslist",
+            "pslist.exe not found. Install Microsoft Sysinternals Suite in Settings.".to_string(),
+        ));
+    };
+
+    if !check_eula_accepted("PsList", cfg.auto_accept_eula) {
+        return Err(CaptureFailure::Status(
+            MonitorStatusState::EulaRequired,
+            "PsList",
+            "PsList EULA not yet accepted. Enable Auto-Accept EULA in Settings or accept once."
+                .to_string(),
+        ));
+    }
+
+    let (stats_args, tree_args) = if cfg.auto_accept_eula {
+        ("-nobanner -accepteula", "-t -nobanner -accepteula")
+    } else {
+        ("-nobanner", "-t -nobanner")
+    };
+
+    let capture_stats = || {
+        let text = capture_pslist(cli_root, pslist_exe, "pslist", stats_args, cancel)?;
+        let timestamp = local_timestamp_hms();
+        let stats = parse_pslist_stats(&text);
+        if stats.is_empty() {
+            return Err(CaptureFailure::Status(
+                MonitorStatusState::Error,
+                "pslist",
+                "pslist returned no parseable process rows.".to_string(),
+            ));
+        }
+        Ok((timestamp, stats))
+    };
+    let capture_tree = || {
+        capture_pslist(cli_root, pslist_exe, "pslist -t", tree_args, cancel)
+            .map(|text| parse_pslist_tree(&text))
+    };
+
+    let ((timestamp, stats), tree) = if overlap_tree {
+        let (stats, tree) = std::thread::scope(|scope| {
+            let tree = std::thread::Builder::new()
+                .name("syshub-mon-tree".to_string())
+                .spawn_scoped(scope, capture_tree);
+            let stats = capture_stats();
+            if stats.is_err() {
+                cancel.cancel();
+            }
+            (stats, join_helper(tree))
+        });
+        let tree = tree.unwrap_or_else(|err| Err(CaptureFailure::not_run("pslist -t", err)));
+        (stats?, Some(tree))
+    } else {
+        let stats = capture_stats()?;
+        let tree = (tree_due && !cancel.is_cancelled()).then(capture_tree);
+        (stats, tree)
+    };
+    Ok(ProcessesCapture {
+        timestamp,
+        stats,
+        tree,
+    })
+}
+
+fn run_processes_sample(
+    cli_root: &OwnedHandle,
+    shared: &(Mutex<MonitorControl>, Condvar),
+    work: &PollWork,
+    psinfo_state: &mut PsInfoRetryState,
+    metrics: &mut ProcessMetricsState,
+    current_interval: Duration,
+    events_tx: &mpsc::Sender<MonitorEvent>,
+) -> Option<SampleOutcome> {
+    let tree_due = metrics.should_query_tree();
+    // If the tools got slower since, overlap can push pslist past its limit. An active page tries
+    // again, a paused refresh does not.
+    let overlap_tree =
+        tree_due && !work.was_paused_refresh && metrics.tree_overlap == TreeOverlap::Allowed;
+    let capture = || {
+        let start = Instant::now();
+        let capture =
+            capture_processes(cli_root, &work.config, &work.cancel, tree_due, overlap_tree);
+        (capture, start.elapsed())
+    };
+    let overlap_psinfo = psinfo_state.is_untried();
+    let mut refresh_psinfo = || {
+        psinfo_state.maybe_refresh(
+            cli_root,
+            &work.config,
+            work.config_version,
+            &work.cancel,
+            metrics,
+            events_tx,
+        )
+    };
+    let (psinfo_had_error, (capture, elapsed)) = if overlap_psinfo {
+        let (psinfo, capture) = std::thread::scope(|scope| {
+            let capture = std::thread::Builder::new()
+                .name("syshub-mon-pslist".to_string())
+                .spawn_scoped(scope, capture);
+            (refresh_psinfo(), join_helper(capture))
+        });
+        let capture = capture.unwrap_or_else(|err| {
+            (Err(CaptureFailure::not_run("pslist", err)), Duration::ZERO)
+        });
+        (psinfo.ok()?, capture)
+    } else {
+        (refresh_psinfo().ok()?, capture())
+    };
+    metrics.tree_overlap = metrics.tree_overlap.after(&capture, overlap_tree, elapsed);
+    let elapsed_ms = elapsed.as_millis() as u64;
+
+    let failed = SampleOutcome {
+        duration_ms: elapsed_ms,
+        succeeded: false,
+        tick_clean: false,
+    };
+    let ProcessesCapture {
+        timestamp,
+        stats,
+        tree,
+    } = match capture {
+        Ok(capture) => capture,
+        Err(failure) => {
+            // The client takes a pslist error as the answer to every refresh so far, and would drop
+            // the frame of one still queued.
+            let refresh_queued = shared
+                .0
+                .lock()
+                .is_ok_and(|st| st.state == MonitorPollState::PausedRefresh(work.mode));
+            if !refresh_queued {
+                failure.emit(events_tx);
+            }
+            return Some(failed);
         }
     };
 
-    if stats_cap.cancelled {
-        return SampleOutcome {
-            duration_ms: start.elapsed().as_millis() as u64,
-            succeeded: false,
-            tick_clean: false,
-        };
-    }
-    if stats_cap.timed_out {
-        emit_status(
-            events_tx,
-            Some(MonitorMode::Processes),
-            MonitorStatusState::Error,
-            Some("pslist"),
-            "pslist timed out after 5s.",
-        );
-        return SampleOutcome {
-            duration_ms: start.elapsed().as_millis() as u64,
-            succeeded: false,
-            tick_clean: false,
-        };
-    }
-    if stats_cap.exit_code != 0 {
-        emit_status(
-            events_tx,
-            Some(MonitorMode::Processes),
-            MonitorStatusState::Error,
-            Some("pslist"),
-            format!("pslist exited with code {}.", stats_cap.exit_code),
-        );
-        return SampleOutcome {
-            duration_ms: start.elapsed().as_millis() as u64,
-            succeeded: false,
-            tick_clean: false,
-        };
-    }
-
-    let stats_text = decode_bytes(&stats_cap.stdout);
-    let stats = parse_pslist_stats(&stats_text);
-    if stats.is_empty() {
-        let elapsed_ms = start.elapsed().as_millis() as u64;
-        emit_status(
-            events_tx,
-            Some(MonitorMode::Processes),
-            MonitorStatusState::Error,
-            Some("pslist"),
-            "pslist returned no parseable process rows.",
-        );
-        return SampleOutcome {
-            duration_ms: elapsed_ms,
-            succeeded: false,
-            tick_clean: false,
-        };
-    }
-
-    let mut fresh_tree: Option<Vec<PsListTreeRow>> = None;
-    let mut tree_had_error = false;
-    if metrics.should_query_tree() && !cancel.is_cancelled() {
-        let tree_args = if cfg.auto_accept_eula {
-            "-t -nobanner -accepteula"
-        } else {
-            "-t -nobanner"
-        };
-        match run_capture_with_root(
-            cli_root,
-            pslist_exe,
-            tree_args,
-            None,
-            Some(PSLIST_TIMEOUT),
-            cancel,
-        ) {
-            Ok(tree_cap) if tree_cap.cancelled => {
-                return SampleOutcome {
-                    duration_ms: start.elapsed().as_millis() as u64,
-                    succeeded: false,
-                    tick_clean: false,
-                };
-            }
-            Ok(tree_cap) if tree_cap.timed_out => {
-                tree_had_error = true;
-                emit_status(
-                    events_tx,
-                    Some(MonitorMode::Processes),
-                    MonitorStatusState::Error,
-                    Some("pslist -t"),
-                    "pslist -t timed out after 5s.",
-                );
-            }
-            Ok(tree_cap) if tree_cap.exit_code != 0 => {
-                tree_had_error = true;
-                emit_status(
-                    events_tx,
-                    Some(MonitorMode::Processes),
-                    MonitorStatusState::Error,
-                    Some("pslist -t"),
-                    format!("pslist -t exited with code {}.", tree_cap.exit_code),
-                );
-            }
-            Ok(tree_cap) => {
-                let tree_text = decode_bytes(&tree_cap.stdout);
-                let parsed = parse_pslist_tree(&tree_text);
-                if !parsed.is_empty() {
-                    fresh_tree = Some(parsed);
-                }
-            }
-            Err(err) => {
-                tree_had_error = true;
-                emit_status(
-                    events_tx,
-                    Some(MonitorMode::Processes),
-                    MonitorStatusState::Error,
-                    Some("pslist -t"),
-                    format!("Failed to run pslist -t: {err}"),
-                );
-            }
+    let (fresh_tree, tree_had_error) = match tree {
+        None => (None, false),
+        Some(Ok(rows)) => (Some(rows).filter(|rows| !rows.is_empty()), false),
+        Some(Err(CaptureFailure::Cancelled)) => return Some(failed),
+        Some(Err(failure)) => {
+            failure.emit(events_tx);
+            (None, true)
         }
-    }
+    };
 
-    let elapsed_ms = start.elapsed().as_millis() as u64;
     let next_interval_ms = if elapsed_ms > SLOW_SAMPLE_THRESHOLD_MS {
         BACKOFF_INTERVAL.as_millis() as u64
     } else {
         current_interval.as_millis() as u64
     };
 
-    let event = metrics.ingest(
-        &stats,
-        fresh_tree,
-        local_timestamp_hms(),
-        elapsed_ms,
-        next_interval_ms,
-    );
+    let event = metrics.ingest(&stats, fresh_tree, timestamp, elapsed_ms, next_interval_ms);
     let tick_clean = !psinfo_had_error && !tree_had_error;
     if tick_clean {
         emit_status(
@@ -1186,11 +1169,20 @@ fn run_processes_sample(
     }
     let _ = events_tx.send(MonitorEvent::Processes(event));
 
-    SampleOutcome {
+    Some(SampleOutcome {
         duration_ms: elapsed_ms,
         succeeded: true,
         tick_clean,
-    }
+    })
+}
+
+fn join_helper<T>(
+    helper: std::io::Result<std::thread::ScopedJoinHandle<'_, T>>,
+) -> Result<T, String> {
+    helper
+        .map_err(|e| format!("spawn helper thread: {e}"))?
+        .join()
+        .map_err(|_| "helper thread panicked".to_string())
 }
 
 fn run_connections_sample(
@@ -1342,5 +1334,67 @@ pub fn config_from_tool_paths(
         tcpvcon_exe: tcpvcon_exe.map(Path::to_path_buf),
         psinfo_exe: psinfo_exe.map(Path::to_path_buf),
         auto_accept_eula,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::supervise::Supervisor;
+    use std::fs;
+
+    #[test]
+    fn psinfo_overlaps_pslist_at_first_but_retries_alone() {
+        let dir = std::env::temp_dir().join(format!("syshub-psinforetry-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let ended = dir.join("ended.txt");
+        let tool = |name: &str, command: &str| {
+            let path = dir.join(name).with_extension("cmd");
+            let script = format!("@{command}\r\n@>>\"%~dp0ended.txt\" echo {name}\r\n");
+            fs::write(&path, script).unwrap();
+            path
+        };
+        let wait_3_s = "ping -n 4 127.0.0.1 >nul";
+        let psinfo = tool("psinfo", wait_3_s);
+        let pslist = tool("pslist", "rem");
+        let config = config_from_tool_paths(Some(&pslist), None, Some(&psinfo), true);
+        let work = PollWork {
+            config: config.clone(),
+            config_version: 1,
+            mode: MonitorMode::Processes,
+            cancel: CancelSignal::new().unwrap(),
+            was_paused_refresh: false,
+        };
+        let control = MonitorControl {
+            config,
+            config_version: 1,
+            state: MonitorPollState::Active(MonitorMode::Processes),
+            refresh_seq: 0,
+            active_cancel: None,
+        };
+        let shared = (Mutex::new(control), Condvar::new());
+        let supervisor = Supervisor::new().unwrap();
+        let mut psinfo_state = PsInfoRetryState::new();
+        let mut metrics = ProcessMetricsState::new(8);
+        let (events_tx, _events) = mpsc::channel();
+
+        let mut order_of_next_sample = || {
+            psinfo_state.next_retry = None;
+            run_processes_sample(
+                &supervisor.cli_root(),
+                &shared,
+                &work,
+                &mut psinfo_state,
+                &mut metrics,
+                NORMAL_INTERVAL,
+                &events_tx,
+            );
+            let order = fs::read_to_string(&ended).unwrap();
+            fs::remove_file(&ended).unwrap();
+            order
+        };
+        assert_eq!(order_of_next_sample(), "pslist\r\npsinfo\r\n", "the first runs overlap");
+        assert_eq!(order_of_next_sample(), "psinfo\r\npslist\r\n", "the retry runs alone");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

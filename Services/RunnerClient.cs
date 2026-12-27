@@ -43,9 +43,13 @@ public sealed class RunnerClient : IDisposable
     private static readonly TimeSpan ShellExecRequestTimeout = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan InspectRequestTimeout = TimeSpan.FromSeconds(75);
     private static readonly TimeSpan KillRequestTimeout = TimeSpan.FromSeconds(20);
+    internal static readonly TimeSpan KillCheckRequestTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan LifecycleRequestTimeout = TimeSpan.FromMilliseconds(1500);
     private static readonly int[] InitialConnectBackoffMs = { 150, 300, 500 };
     private static readonly int[] ReconnectBackoffMs = { 250, 500, 1000, 2000 };
+
+    // JsonDocument counts depth from the envelope, one level above the data, and stops at 64.
+    private static readonly JsonSerializerOptions MonitorDataJsonOptions = new(RunnerProtocol.JsonOptions) { MaxDepth = 63 };
 
     private sealed class PendingHello
     {
@@ -180,6 +184,7 @@ public sealed class RunnerClient : IDisposable
     public event Action<HubSettings>? SettingsChanged;
     public event Action<RunnerDiscoverySnapshot>? CatalogChanged;
     public event Action<RunnerToolLaunchedEvent>? ToolLaunched;
+    public event Action<RunnerToolLaunchFailedEvent>? ToolLaunchFailed;
     public event Action<RunnerRunOutputEvent>? RunOutput;
     public event Action<RunnerRunExitEvent>? RunExit;
     public event Action<RunnerHardwareInfo>? MonitorHardware;
@@ -208,6 +213,7 @@ public sealed class RunnerClient : IDisposable
         _pipeShortName = NormalizePipeShortName(pipeName);
         _expectedRunnerPid = expectedRunnerPid;
         RunnerPid = expectedRunnerPid;
+        TrackRunnerProcess(expectedRunnerPid);
     }
 
     public void SetDispatcher(DispatcherQueue dispatcher)
@@ -265,15 +271,20 @@ public sealed class RunnerClient : IDisposable
 
                 lock (_stateLock)
                 {
-                    if (_connectionState == (int)RunnerConnectionState.Terminated)
+                    // The runner can say that it quits right after its hello. The caller then exits as it does for a
+                    // quit that comes later, instead of reporting a failed start.
+                    bool isQuitting = _connectionState == (int)RunnerConnectionState.Terminated
+                        && _terminalReason == "app_quitting"
+                        && pipeId == Volatile.Read(ref _activePipeId);
+                    if (_connectionState == (int)RunnerConnectionState.Terminated && !isQuitting)
                     {
                         throw new OperationCanceledException("RunnerClient was terminated during initial handshake.");
                     }
-                    if (_connectionState != (int)RunnerConnectionState.InitialConnecting
+                    if (!isQuitting && (_connectionState != (int)RunnerConnectionState.InitialConnecting
                         || pipeId != Volatile.Read(ref _activePipeId)
                         || _activePipeClosed
                         || !ReferenceEquals(_handshakePipe, pipe)
-                        || !pipe.IsConnected)
+                        || !pipe.IsConnected))
                     {
                         throw new IOException("Runner pipe closed immediately after initial hello.");
                     }
@@ -281,7 +292,7 @@ public sealed class RunnerClient : IDisposable
                     _pipe = pipe;
                     _handshakePipe = null;
                     _reconnectNeeded = false;
-                    SetStateLocked(RunnerConnectionState.Connected);
+                    if (!isQuitting) SetStateLocked(RunnerConnectionState.Connected);
                 }
 
                 connectedHello = hello;
@@ -595,12 +606,18 @@ public sealed class RunnerClient : IDisposable
     public Task<RunnerReply> CancelInspectProcessAsync(ulong? sessionId = null, CancellationToken ct = default)
         => SendRequestAsync("monitor.inspect.cancel", new { sessionId }, ct);
 
-    public Task<RunnerReply> KillProcessAsync(uint pid, bool tree, bool confirmed, CancellationToken ct = default)
+    public Task<RunnerReply> KillProcessAsync(
+        uint pid,
+        string? creationTime,
+        bool tree,
+        bool confirmed,
+        CancellationToken ct = default)
         => SendRequestAsync(
             "monitor.kill",
             new
             {
                 pid,
+                creationTime,
                 tree,
                 confirmed
             },
@@ -643,7 +660,7 @@ public sealed class RunnerClient : IDisposable
                 return Task.FromResult(new RunnerReply
                 {
                     Ok = false,
-                    Error = new RunnerErrorPayload { Code = "disconnected", Message = "Runner client is terminated." }
+                    Error = new RunnerErrorPayload { Code = "disconnected", Message = "SysHub lost its connection to the runner and must close." }
                 });
             }
             if (!allowWhenTerminating && _connectionState != (int)RunnerConnectionState.Connected)
@@ -651,7 +668,7 @@ public sealed class RunnerClient : IDisposable
                 return Task.FromResult(new RunnerReply
                 {
                     Ok = false,
-                    Error = new RunnerErrorPayload { Code = "disconnected", Message = "Not connected to SysHub Runner." }
+                    Error = new RunnerErrorPayload { Code = "disconnected", Message = "SysHub is reconnecting to the runner. Try again in a moment." }
                 });
             }
             pipe = _pipe;
@@ -662,7 +679,7 @@ public sealed class RunnerClient : IDisposable
             return Task.FromResult(new RunnerReply
             {
                 Ok = false,
-                Error = new RunnerErrorPayload { Code = "disconnected", Message = "Not connected to SysHub Runner." }
+                Error = new RunnerErrorPayload { Code = "disconnected", Message = "SysHub is reconnecting to the runner. Try again in a moment." }
             });
         }
 
@@ -691,7 +708,7 @@ public sealed class RunnerClient : IDisposable
             return new RunnerReply
             {
                 Ok = false,
-                Error = new RunnerErrorPayload { Code = "disconnected", Message = "Not connected to SysHub Runner." }
+                Error = new RunnerErrorPayload { Code = "disconnected", Message = "SysHub is reconnecting to the runner. Try again in a moment." }
             };
         }
 
@@ -821,16 +838,23 @@ public sealed class RunnerClient : IDisposable
         catch (Exception ex)
         {
             _pending.TryRemove(id, out _);
+            // The read loop can close the pipe between the write and its flush. A request that the pipe's end
+            // already answered keeps that answer, and one that the closed pipe refused was lost with the connection.
+            bool wasAnswered = tcs.Task.IsCompletedSuccessfully;
+            bool isPipeGone = ex is (IOException or ObjectDisposedException) && !pipe.IsConnected;
             if (writeStarted && !writeCompleted)
             {
                 AbortPipe(pipe, $"write_io_error:{type}");
             }
+            if (wasAnswered) return tcs.Task.Result;
             App.LogUiError($"IPC request '{type}' (id={id}) I/O error: {ex.Message}");
             return new RunnerReply
             {
                 Re = id,
                 Ok = false,
-                Error = new RunnerErrorPayload { Code = "io_error", Message = ex.Message }
+                Error = isPipeGone
+                    ? new RunnerErrorPayload { Code = "disconnected", Message = "Connection to SysHub Runner closed." }
+                    : new RunnerErrorPayload { Code = "io_error", Message = ex.Message }
             };
         }
         finally
@@ -935,10 +959,20 @@ public sealed class RunnerClient : IDisposable
                 }
 
                 bool abortConnection = false;
-                for (int i = 0; i < read; i++)
+                int offset = 0;
+                while (offset < read)
                 {
-                    byte b = buffer[i];
-                    if (b == (byte)'\n')
+                    int newline = Array.IndexOf(buffer, (byte)'\n', offset, read - offset);
+                    int end = newline < 0 ? read : newline;
+                    if (lineStream.Length + (end - offset) > RunnerProtocol.MaxRunnerToClientFrameBytes)
+                    {
+                        App.LogUiError($"Inbound frame exceeded {RunnerProtocol.MaxRunnerToClientFrameBytes} byte limit; aborting pipe.");
+                        abortConnection = true;
+                        break;
+                    }
+                    lineStream.Write(buffer, offset, end - offset);
+                    offset = end + 1;
+                    if (newline >= 0)
                     {
                         if (lineStream.Length > 0)
                         {
@@ -950,8 +984,7 @@ public sealed class RunnerClient : IDisposable
                             }
                             if (len > 0)
                             {
-                                string line = Encoding.UTF8.GetString(raw, 0, len);
-                                if (TryProcessInboundLine(line, pipeId))
+                                if (TryProcessInboundLine(raw.AsSpan(0, len), pipeId))
                                 {
                                     consecutiveParseFailures = 0;
                                 }
@@ -968,16 +1001,6 @@ public sealed class RunnerClient : IDisposable
                             }
                             lineStream.SetLength(0);
                         }
-                    }
-                    else
-                    {
-                        if (lineStream.Length >= RunnerProtocol.MaxRunnerToClientFrameBytes)
-                        {
-                            App.LogUiError($"Inbound frame exceeded {RunnerProtocol.MaxRunnerToClientFrameBytes} byte limit; aborting pipe.");
-                            abortConnection = true;
-                            break;
-                        }
-                        lineStream.WriteByte(b);
                     }
                 }
 
@@ -1256,11 +1279,43 @@ public sealed class RunnerClient : IDisposable
         }
     }
 
-    private bool TryProcessInboundLine(string line, long pipeId)
+    /// <summary>
+    /// Returns the data of a line that has exactly the envelope the Runner writes. Every other line, malformed or not,
+    /// returns null and goes through <see cref="JsonDocument"/>.
+    /// </summary>
+    private static T? TryReadMonitorData<T>(ReadOnlySpan<byte> line, ReadOnlySpan<byte> envelopeStart)
+        where T : class
+    {
+        if (!line.StartsWith(envelopeStart) || line[^1] != (byte)'}')
+        {
+            return null;
+        }
+        try
+        {
+            return JsonSerializer.Deserialize<T>(line[envelopeStart.Length..^1], MonitorDataJsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private bool TryProcessInboundLine(ReadOnlySpan<byte> line, long pipeId)
     {
         try
         {
-            using var doc = JsonDocument.Parse(line);
+            if (TryReadMonitorData<RunnerMonitorProcessesEvent>(line, """{"type":"monitor.processes","data":"""u8) is { } processes)
+            {
+                DispatchForEpoch(pipeId, () => MonitorProcesses?.Invoke(processes));
+                return true;
+            }
+            if (TryReadMonitorData<RunnerMonitorEndpointsEvent>(line, """{"type":"monitor.endpoints","data":"""u8) is { } endpoints)
+            {
+                DispatchForEpoch(pipeId, () => MonitorEndpoints?.Invoke(endpoints));
+                return true;
+            }
+
+            using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(line));
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
@@ -1369,6 +1424,12 @@ public sealed class RunnerClient : IDisposable
                 {
                     var ev = data.Deserialize<RunnerToolLaunchedEvent>(RunnerProtocol.JsonOptions);
                     if (ev is not null) DispatchForEpoch(pipeId, () => ToolLaunched?.Invoke(ev));
+                    break;
+                }
+                case "tool.launch_failed":
+                {
+                    var ev = data.Deserialize<RunnerToolLaunchFailedEvent>(RunnerProtocol.JsonOptions);
+                    if (ev is not null) DispatchForEpoch(pipeId, () => ToolLaunchFailed?.Invoke(ev));
                     break;
                 }
                 case "run.output":

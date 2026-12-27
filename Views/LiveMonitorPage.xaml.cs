@@ -1,144 +1,116 @@
 using System;
-using System.IO;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Linq;
-using System.Text;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
-using CommunityToolkit.WinUI.Controls;
+using CommunityToolkit.WinUI;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Controls.Tabular;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
+using Microsoft.UI.Xaml.Shapes;
+using SysinternalsHub.Controls;
 using SysinternalsHub.Services;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
-using Windows.Storage.Streams;
 using Windows.System;
-using Windows.UI;
+using Windows.UI.Core;
+using WinRT.Interop;
+using WinUI.TableView;
+using static SysinternalsHub.Services.LiveMonitorPresentation;
+using SortDirection = WinUI.TableView.SortDirection;
 
 namespace SysinternalsHub.Views;
 
 public sealed partial class LiveMonitorPage : Page
 {
-    private const int TopMemorySlotCount = 5;
+    private const int TopAppCount = 5;
 
-    private static readonly Color DarkDefaultInkColor = Color.FromArgb(255, 243, 244, 246);
-    private static readonly Color LightDefaultInkColor = Color.FromArgb(255, 24, 24, 27);
-    private static readonly Color PureWhiteColor = Color.FromArgb(255, 255, 255, 255);
-    private static readonly Color PureBlackColor = Color.FromArgb(255, 0, 0, 0);
+    // Points hold single-precision numbers, so a strip that grew all day would start to blur.
+    private const int MaxHistoryStrip = 4096;
 
-    private sealed class TopMemoryBarSlot
-    {
-        public required Grid RowRoot { get; init; }
-        public required TextBlock NameText { get; init; }
-        public required Border TrackBorder { get; init; }
-        public required Border BarFill { get; init; }
-        public required TextBlock ValueText { get; init; }
-        public required ToolTip RowToolTip { get; init; }
-    }
+    private static readonly Size s_unbounded = new(double.PositiveInfinity, double.PositiveInfinity);
 
-    private readonly TopMemoryBarSlot[] _topMemorySlots = new TopMemoryBarSlot[TopMemorySlotCount];
+    private readonly ObservableCollection<TopAppBar> _topApps = new();
     private readonly ToolTip _liveStatsToolTip = new();
+    private readonly ObservableCollection<ProcessTableRow> _processRows = new();
+    private readonly HashSet<LiveProcessRow> _collapsed = new();
+    private readonly DispatcherTimer _resortTimer = new();
+    private readonly Dictionary<ProcessColumn, TableViewColumn> _processColumns;
+    private readonly Dictionary<ConnectionColumn, TableViewColumn> _connectionColumns;
 
     private LiveProcessRow? _selectedProcess;
+    /// <summary>The process or connection whose row the inspector was opened from.</summary>
+    private object? _inspectorOpener;
+    /// <summary>The process or connection the open row menu is for. Its row can move or go away under the menu.</summary>
+    private object? _menuTarget;
+    private string? _appFilter;
+    private ProcessSort _sort = ProcessSort.Default;
+    private long _resortedAt;
+    private bool _placingRows;
+    private bool _focusIsBehind;
+    private bool _showsTree;
+    private HistoryScale _historyScale;
+    private int _newSamples;
+    private int _lastSample;
+    private int? _crosshairSample;
     private LiveConnectionRow? _selectedConnection;
+    private bool _connectionRestoreQueued;
+    private bool _connectionFocusDropped;
+    private TableViewColumn? _connectionFocusColumn;
     private bool _tableSourcesBound;
     private bool _attached;
     private bool _isActive;
     private bool _isLoaded;
     private bool _syncingControls;
-    private bool _scratchpadInitialized;
-    private bool _inkEventsHooked;
-    private bool _scratchpadRestored;
-    private bool _inkSaving;
-    private bool _inkSavePending;
-    private double _lastRootWidth;
-    private double _lastRootHeight;
-    private double _lastTopBarsWidth = -1;
     private string _lastLiveStatsSummary = string.Empty;
-    private string _lastCpuMemReadout = string.Empty;
-    private string _lastTopMemoryFingerprint = string.Empty;
-    private ElementTheme _lastAppliedTheme = ElementTheme.Default;
 
     public LiveMonitorPage()
     {
         InitializeComponent();
-        InitializeTopMemoryBarSlots();
+        _processColumns = new()
+        {
+            [ProcessColumn.Name] = NameColumn,
+            [ProcessColumn.Pid] = PidColumn,
+            [ProcessColumn.Cpu] = CpuColumn,
+            [ProcessColumn.Private] = PrivateColumn,
+            [ProcessColumn.WorkingSet] = WorkingSetColumn,
+            [ProcessColumn.Threads] = ThreadsColumn,
+            [ProcessColumn.Handles] = HandlesColumn,
+            [ProcessColumn.CpuTime] = CpuTimeColumn
+        };
+        SizeColumns(_processColumns, ColumnsByPriority, stretched: ProcessColumn.Name);
+
+        _connectionColumns = new()
+        {
+            [ConnectionColumn.Process] = ConnectionProcessColumn,
+            [ConnectionColumn.Pid] = ConnectionPidColumn,
+            [ConnectionColumn.Protocol] = ProtocolColumn,
+            [ConnectionColumn.State] = StateColumn,
+            [ConnectionColumn.Count] = CountColumn,
+            [ConnectionColumn.LocalAddress] = LocalAddressColumn,
+            [ConnectionColumn.RemoteAddress] = RemoteAddressColumn
+        };
+        SizeColumns(_connectionColumns, ConnectionColumnsByPriority, stretched: ConnectionColumn.RemoteAddress);
+        SelectConnection(null);
+
+        ProcessesTableView.ItemsSource = _processRows;
+        HubTable.OpenOnDoubleClick(ProcessesTableView, item => InspectAsync(((ProcessTableRow)item).Process));
+        HubTable.OpenOnDoubleClick(ConnectionsTableView, item => InspectAsync((LiveConnectionRow)item));
+        _resortTimer.Tick += (_, _) => PlaceProcesses();
         ToolTipService.SetToolTip(LiveStatsSummary, _liveStatsToolTip);
 
         Loaded += LiveMonitorPage_Loaded;
         Unloaded += LiveMonitorPage_Unloaded;
-        ActualThemeChanged += (_, _) => OnThemeChanged();
-    }
-
-    private void InitializeTopMemoryBarSlots()
-    {
-        for (int i = 0; i < TopMemorySlotCount; i++)
-        {
-            var rowGrid = new Grid
-            {
-                ColumnSpacing = 6,
-                Visibility = Visibility.Collapsed
-            };
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(108) });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
-
-            var nameText = new TextBlock
-            {
-                FontSize = 12,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxLines = 1,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Grid.SetColumn(nameText, 0);
-
-            var barFill = new Border
-            {
-                Height = 16,
-                CornerRadius = new CornerRadius(4),
-                BorderThickness = new Thickness(1),
-                HorizontalAlignment = HorizontalAlignment.Left,
-                Width = 4
-            };
-
-            var track = new Border
-            {
-                Height = 16,
-                CornerRadius = new CornerRadius(4),
-                Child = barFill
-            };
-            Grid.SetColumn(track, 1);
-
-            var valueText = new TextBlock
-            {
-                FontSize = 11.5,
-                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
-                HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Grid.SetColumn(valueText, 2);
-
-            rowGrid.Children.Add(nameText);
-            rowGrid.Children.Add(track);
-            rowGrid.Children.Add(valueText);
-
-            var tip = new ToolTip();
-            ToolTipService.SetToolTip(rowGrid, tip);
-
-            TopMemoryBarsPanel.Children.Add(rowGrid);
-            _topMemorySlots[i] = new TopMemoryBarSlot
-            {
-                RowRoot = rowGrid,
-                NameText = nameText,
-                TrackBorder = track,
-                BarFill = barFill,
-                ValueText = valueText,
-                RowToolTip = tip
-            };
-        }
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -146,43 +118,23 @@ public sealed partial class LiveMonitorPage : Page
         base.OnNavigatedTo(e);
         _isActive = true;
 
-        ApplyChartColorsForTheme();
         AttachToStore();
         SyncTableControlsFromStore();
         SyncPauseButtonUi();
         SyncSectionUi(App.MonitorStore.ActiveSection);
         ProcessInspector.HandleHostNavigatedTo();
         RenderFromStore();
-
-        if (App.MonitorStore.ActiveSection == MonitorSection.Scratchpad)
-        {
-            _ = EnsureScratchpadInitializedAsync();
-        }
     }
 
-    private async void LiveMonitorPage_Loaded(object sender, RoutedEventArgs e)
+    private void LiveMonitorPage_Loaded(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            _isLoaded = true;
-            if (!_isActive) return;
+        _isLoaded = true;
+        if (!_isActive) return;
 
-            ApplyChartColorsForTheme();
-            AttachToStore();
-            SyncPauseButtonUi();
-            SyncSectionUi(App.MonitorStore.ActiveSection);
-            UpdateProcessesInspectorLayout();
-            RenderFromStore();
-
-            if (App.MonitorStore.ActiveSection == MonitorSection.Scratchpad)
-            {
-                await EnsureScratchpadInitializedAsync();
-            }
-        }
-        catch (Exception ex)
-        {
-            App.LogUiError("LiveMonitorPage.LiveMonitorPage_Loaded", ex);
-        }
+        AttachToStore();
+        SyncPauseButtonUi();
+        SyncSectionUi(App.MonitorStore.ActiveSection);
+        RenderFromStore();
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
@@ -190,12 +142,7 @@ public sealed partial class LiveMonitorPage : Page
         base.OnNavigatedFrom(e);
         _isActive = false;
 
-        if (_scratchpadInitialized)
-        {
-            _ = PersistScratchpadInkAsync();
-        }
-
-        CloseInspectorDrawer(notifyService: true);
+        CloseInspectorOnLeave();
         DetachStore();
     }
 
@@ -204,12 +151,7 @@ public sealed partial class LiveMonitorPage : Page
         _isLoaded = false;
         _isActive = false;
 
-        if (_scratchpadInitialized)
-        {
-            _ = PersistScratchpadInkAsync();
-        }
-
-        CloseInspectorDrawer(notifyService: true);
+        CloseInspectorOnLeave();
         DetachStore();
     }
 
@@ -218,18 +160,23 @@ public sealed partial class LiveMonitorPage : Page
         if (!_isActive) return;
 
         var store = App.MonitorStore;
-        store.EnsureTableSourcesInitialized();
 
         // Bind TableViews ONCE on the cached page instance so repeat visits allocate zero native rows/handles
         if (!_tableSourcesBound)
         {
             _tableSourcesBound = true;
-            ProcessesTableView.ItemsSource = store.ProcessTableSource;
-            ConnectionsTableView.ItemsSource = store.ConnectionsTableSource;
+
+            // Subscribed before the table, so this runs before the table rebuilds its rows.
+            store.Connections.CollectionChanged += Connections_CollectionChanged;
+            ConnectionsTableView.ItemsSource = store.Connections;
         }
 
         store.TelemetryUpdated -= Store_TelemetryUpdated;
         store.TelemetryUpdated += Store_TelemetryUpdated;
+        store.TimeLabels.CollectionChanged -= TimeLabels_CollectionChanged;
+        store.TimeLabels.CollectionChanged += TimeLabels_CollectionChanged;
+        _historyScale = default;
+        _crosshairSample = null;
         App.Discovery.Changed -= Discovery_Changed;
         App.Discovery.Changed += Discovery_Changed;
 
@@ -242,7 +189,9 @@ public sealed partial class LiveMonitorPage : Page
 
     private void DetachStore()
     {
+        _resortTimer.Stop();
         App.MonitorStore.TelemetryUpdated -= Store_TelemetryUpdated;
+        App.MonitorStore.TimeLabels.CollectionChanged -= TimeLabels_CollectionChanged;
         App.Discovery.Changed -= Discovery_Changed;
         if (_attached)
         {
@@ -251,511 +200,300 @@ public sealed partial class LiveMonitorPage : Page
         }
     }
 
-    private async Task EnsureScratchpadInitializedAsync()
-    {
-        if (!_isActive) return;
+    private void SectionView_SizeChanged(object sender, SizeChangedEventArgs e) => ArrangeSection();
 
-        try
+    private void InspectorWidthSplitter_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+        => ArrangeSection();
+
+    private void ArrangeSection()
+    {
+        if (SectionView.ActualHeight <= 0) return;
+
+        var plan = PlanView(
+            App.MonitorStore.ActiveSection,
+            PageRootGrid.ActualWidth,
+            SectionView.ActualWidth,
+            SectionView.ActualHeight,
+            InspectorWidthSplitter.Value);
+
+        ChartsGrid.Height = plan.ChartsHeight;
+        VisualStateManager.GoToState(this, plan.Charts.ToString(), useTransitions: false);
+        RenderSummary();
+
+        InspectorColumn.Width = new GridLength(plan.InspectorWidth);
+
+        // The depth of the overlay's shadow. A visual state can't set it, because Translation is not a dependency property.
+        InspectorHost.Translation = new Vector3(0, 0, plan.InspectorOverlaysTable ? 32 : 0);
+        string inspectorState = ProcessInspector.Visibility != Visibility.Visible
+            ? nameof(InspectorClosed)
+            : plan.InspectorOverlaysTable ? nameof(InspectorOverlay) : nameof(InspectorBeside);
+        VisualStateManager.GoToState(this, inspectorState, useTransitions: false);
+    }
+
+    private void ProcessesTableView_Loaded(object sender, RoutedEventArgs e)
+    {
+        var scroller = ProcessesTableView.FindDescendant<ScrollViewer>();
+        if (scroller?.FindDescendant<ScrollBar>(bar => bar.Orientation == Orientation.Horizontal) is not { } horizontal) return;
+
+        // By default the bar stays hidden until the pointer moves over the table, so columns past the edge go unnoticed.
+        horizontal.IndicatorMode = ScrollingIndicatorMode.MouseIndicator;
+    }
+
+    private void ProcessesTableView_SizeChanged(object sender, SizeChangedEventArgs e)
+        => ShowColumnsThatFit(_processColumns, ColumnsByPriority, e.NewSize.Width, _sort.Column);
+
+    private void ConnectionsTableView_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // This table sorts itself and records the order on the column.
+        ConnectionColumn? sortedBy = _connectionColumns
+            .Where(entry => entry.Value.SortDirection is not null)
+            .Select(entry => (ConnectionColumn?)entry.Key)
+            .FirstOrDefault();
+        ShowColumnsThatFit(_connectionColumns, ConnectionColumnsByPriority, e.NewSize.Width, sortedBy);
+    }
+
+    private static void SizeColumns<T>(Dictionary<T, TableViewColumn> views, (T Column, double Width)[] byPriority, T stretched)
+        where T : struct, Enum
+    {
+        foreach (var (column, width) in byPriority)
         {
-            if (!_scratchpadInitialized)
+            views[column].MinWidth = width;
+            views[column].Width = column.Equals(stretched) ? new GridLength(1, GridUnitType.Star) : new GridLength(width);
+        }
+    }
+
+    private static void ShowColumnsThatFit<T>(Dictionary<T, TableViewColumn> views, (T Column, double Width)[] byPriority, double tableWidth, T? sortedBy)
+        where T : struct, Enum
+    {
+        var fitting = ColumnsThatFit(byPriority, tableWidth, sortedBy);
+        foreach (var (column, view) in views)
+        {
+            view.Visibility = fitting.Contains(column) ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private void HistoryLines_SizeChanged(object sender, SizeChangedEventArgs e) => RenderHistory();
+
+    private void TimeLabels_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.Action == NotifyCollectionChangedAction.Add) _newSamples += e.NewItems!.Count;
+    }
+
+    private void RenderHistory()
+    {
+        var store = App.MonitorStore;
+        int samples = store.CpuHistory.Count;
+        var scale = new HistoryScale(
+            HistoryLines.ActualWidth,
+            HistoryLines.ActualHeight,
+            samples,
+            PercentAxis(store.CpuHistory.Concat(store.PrivateMemoryHistory)));
+
+        // While the window is full and the scale holds, a tick adds one point and slides the strip.
+        bool extend = scale == _historyScale && _newSamples < samples && _lastSample < MaxHistoryStrip;
+        if (!extend)
+        {
+            _historyScale = scale;
+            _newSamples = samples;
+            _lastSample = -1;
+            CpuLine.Points.Clear();
+            MemoryLine.Points.Clear();
+            CpuArea.Points.Clear();
+            CpuArea.Points.Add(default);
+            CpuArea.Points.Add(default);
+            LayOutHistoryGrid(scale);
+        }
+
+        for (int i = samples - _newSamples; i < samples; i++)
+        {
+            double x = scale.SampleX(++_lastSample);
+            var cpu = new Point(x, scale.ValueY(store.CpuHistory[i]));
+            CpuLine.Points.Add(cpu);
+            CpuArea.Points.Add(cpu);
+            if (double.IsFinite(store.PrivateMemoryHistory[i]))
             {
-                // Materialize deferred x:Load="False" ScratchpadHostGrid ONLY on first Scratchpad visit
-                FindName(nameof(ScratchpadHostGrid));
-                if (ScratchpadInkCanvas is null || ScratchpadInkToolbar is null) return;
-
-                ScratchpadInkToolbar.TargetInkCanvas = ScratchpadInkCanvas;
-
-                var presenter = ScratchpadInkCanvas.InkPresenter;
-                presenter.InputDeviceTypes =
-                    Windows.UI.Core.CoreInputDeviceTypes.Mouse |
-                    Windows.UI.Core.CoreInputDeviceTypes.Pen |
-                    Windows.UI.Core.CoreInputDeviceTypes.Touch;
-
-                if (!_inkEventsHooked)
-                {
-                    _inkEventsHooked = true;
-                    presenter.StrokesCollected += InkPresenter_StrokesCollected;
-                    presenter.StrokesErased += InkPresenter_StrokesErased;
-                }
-
-                _scratchpadInitialized = true;
-                _scratchpadRestored = false;
-                _lastAppliedTheme = ActualTheme;
-                SyncInkPenColorForTheme(recolorExistingStrokes: false);
-                await RestoreScratchpadInkAsync();
-                if (!_isActive) return;
-            }
-            else if (_lastAppliedTheme != ActualTheme)
-            {
-                SyncInkPenColorForTheme(recolorExistingStrokes: true);
-                _lastAppliedTheme = ActualTheme;
+                MemoryLine.Points.Add(new Point(x, scale.ValueY(store.PrivateMemoryHistory[i])));
             }
         }
-        catch (Exception ex)
+        _newSamples = 0;
+
+        HistoryEmptyText.Visibility = samples == 0 ? Visibility.Visible : Visibility.Collapsed;
+        CpuDot.Visibility = MemoryDot.Visibility = Visibility.Collapsed;
+        if (samples > 0)
         {
-            App.LogUiError("LiveMonitorPage.EnsureScratchpadInitializedAsync", ex);
+            double left = scale.LeftEdge(_lastSample);
+            DropPointsBefore(left, CpuLine.Points, 0);
+            DropPointsBefore(left, MemoryLine.Points, 0);
+            DropPointsBefore(left, CpuArea.Points, 2);
+            CpuArea.Points[0] = new Point(scale.SampleX(_lastSample), scale.Height);
+            CpuArea.Points[1] = new Point(left, scale.Height);
+            HistorySlide.X = -left;
+            PlaceDot(CpuDot, scale, store.CpuHistory[samples - 1]);
+            PlaceDot(MemoryDot, scale, store.PrivateMemoryHistory[samples - 1]);
+        }
+
+        RenderHistoryTimes(scale, store.TimeLabels);
+        RenderCrosshair();
+    }
+
+    private static void DropPointsBefore(double left, PointCollection points, int start)
+    {
+        while (points.Count > start && points[start].X < left - 0.5) points.RemoveAt(start);
+    }
+
+    private static void PlaceDot(Ellipse dot, HistoryScale scale, double percent)
+    {
+        if (!double.IsFinite(percent)) return;
+        Canvas.SetLeft(dot, scale.Width - dot.Width / 2);
+        Canvas.SetTop(dot, scale.ValueY(percent) - dot.Height / 2);
+        dot.Visibility = Visibility.Visible;
+    }
+
+    private void LayOutHistoryGrid(HistoryScale scale)
+    {
+        int ticks = scale.Samples == 0 ? 0 : scale.Axis.Steps + 1;
+        foreach (var (line, tick) in Ticks(HistoryGrid, ticks, () => new Line { Style = (Style)Resources["GridLineStyle"] }))
+        {
+            line.X2 = scale.Width;
+            line.Y1 = line.Y2 = scale.TickY(tick);
+        }
+        foreach (var (label, tick) in Ticks(HistoryAxis, ticks, NewTickLabel))
+        {
+            label.Text = scale.Axis.TickLabel(tick);
+            label.Measure(s_unbounded);
+            Canvas.SetLeft(label, HistoryAxis.ActualWidth - label.DesiredSize.Width);
+            Canvas.SetTop(label, scale.TickY(tick) - label.DesiredSize.Height / 2);
         }
     }
 
-    private void InkPresenter_StrokesCollected(InkPresenter sender, InkStrokesCollectedEventArgs args)
-        => _ = PersistScratchpadInkAsync();
-
-    private void InkPresenter_StrokesErased(InkPresenter sender, InkStrokesErasedEventArgs args)
-        => _ = PersistScratchpadInkAsync();
-
-    private void PageRootGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    private void RenderHistoryTimes(HistoryScale scale, IReadOnlyList<string> times)
     {
-        _lastRootWidth = e.NewSize.Width;
-        _lastRootHeight = e.NewSize.Height;
-        UpdateProcessesInspectorLayout();
-
-        bool narrow = e.NewSize.Width < 860;
-        Grid.SetColumnSpan(HeaderTitlePanel, narrow ? 2 : 1);
-        Grid.SetRow(HeaderControlsWrap, narrow ? 1 : 0);
-        Grid.SetColumn(HeaderControlsWrap, narrow ? 0 : 1);
-        Grid.SetColumnSpan(HeaderControlsWrap, narrow ? 2 : 1);
-        HeaderControlsWrap.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        int middle = scale.Samples / 2;
+        PlaceTime(LatestTimeText, scale.Samples > 0 ? times[scale.Samples - 1] : string.Empty, scale.Width, 1);
+        PlaceTime(FirstTimeText, scale.Samples > 1 ? times[0] : string.Empty, 0, 0);
+        PlaceTime(MiddleTimeText, scale.Samples > 4 ? times[middle] : string.Empty, scale.SampleX(middle), 0.5);
     }
 
-    private void TelemetryPlotCanvas_SizeChanged(object sender, SizeChangedEventArgs e)
+    /// <summary>Anchor is the share of the label that lies left of x.</summary>
+    private static void PlaceTime(TextBlock label, string time, double x, double anchor)
     {
-        LayoutTelemetryGridLines(e.NewSize.Width, e.NewSize.Height);
-        RenderTelemetryChart(App.MonitorStore);
+        label.Text = time;
+        label.Measure(s_unbounded);
+        Canvas.SetLeft(label, x - label.DesiredSize.Width * anchor);
     }
 
-    private void TopMemoryBarsPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+    private TextBlock NewTickLabel() => new() { Style = (Style)Resources["TickLabelStyle"] };
+
+    /// <summary>Gives the canvas one visible child per tick and reuses the children it has.</summary>
+    private static IEnumerable<(T Element, int Tick)> Ticks<T>(Canvas canvas, int count, Func<T> create) where T : UIElement
     {
-        if (Math.Abs(e.NewSize.Width - _lastTopBarsWidth) > 0.5)
+        while (canvas.Children.Count < count) canvas.Children.Add(create());
+        for (int i = 0; i < canvas.Children.Count; i++)
         {
-            _lastTopBarsWidth = e.NewSize.Width;
-            _lastTopMemoryFingerprint = string.Empty;
-            RenderTopMemoryBars(App.MonitorStore);
+            canvas.Children[i].Visibility = i < count ? Visibility.Visible : Visibility.Collapsed;
         }
+        return Enumerable.Range(0, count).Select(tick => ((T)canvas.Children[tick], tick));
     }
 
-    private void UpdateProcessesInspectorLayout()
+    private void HistoryPlot_PointerMoved(object sender, PointerRoutedEventArgs e)
+        => ShowCrosshair(_historyScale.NearestSample(e.GetCurrentPoint(HistoryLines).Position.X));
+
+    private void HistoryPlot_PointerExited(object sender, PointerRoutedEventArgs e) => ShowCrosshair(null);
+
+    private void HistoryPlot_LostFocus(object sender, RoutedEventArgs e) => ShowCrosshair(null);
+
+    private void HistoryPlot_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        bool inspectorOpen = ProcessInspector.Visibility == Visibility.Visible;
-        bool sideDrawer = _lastRootWidth <= 0 || _lastRootWidth >= 1000;
-
-        if (!inspectorOpen)
+        int latest = _historyScale.Samples - 1;
+        int? sample = e.Key switch
         {
-            InspectorDrawerColumn.Width = new GridLength(0);
-            InspectorBottomRow.Height = new GridLength(0);
-            InspectorBottomRow.MinHeight = 0;
-            ProcessesHostGrid.ColumnSpacing = 0;
-            ProcessesHostGrid.RowSpacing = 0;
-        }
-        else if (sideDrawer)
-        {
-            Grid.SetRow(ProcessInspector, 0);
-            Grid.SetColumn(ProcessInspector, 1);
-            InspectorDrawerColumn.Width = new GridLength(420);
-            InspectorBottomRow.Height = new GridLength(0);
-            InspectorBottomRow.MinHeight = 0;
-            ProcessesHostGrid.ColumnSpacing = 14;
-            ProcessesHostGrid.RowSpacing = 0;
-        }
-        else
-        {
-            Grid.SetRow(ProcessInspector, 1);
-            Grid.SetColumn(ProcessInspector, 0);
-            InspectorDrawerColumn.Width = new GridLength(0);
-            InspectorBottomRow.MinHeight = 260;
-            InspectorBottomRow.Height = new GridLength(1, GridUnitType.Star);
-            ProcessesHostGrid.ColumnSpacing = 0;
-            ProcessesHostGrid.RowSpacing = 12;
-        }
-
-        UpdateChartsRowHeight(stackedInspectorOpen: inspectorOpen && !sideDrawer);
-    }
-
-    private void UpdateChartsRowHeight(bool stackedInspectorOpen)
-    {
-        bool collapseForBanner = MissingToolBanner.IsOpen && _lastRootHeight > 0 && _lastRootHeight < 640;
-        bool collapseForStackedInspector = stackedInspectorOpen && _lastRootHeight > 0 && _lastRootHeight < 760;
-
-        if (collapseForBanner || collapseForStackedInspector)
-        {
-            ChartsGrid.Visibility = Visibility.Collapsed;
-            if (ChartsRowDefinition.Height.Value > 0.5)
-            {
-                ChartsRowDefinition.Height = new GridLength(0);
-            }
-            return;
-        }
-
-        ChartsGrid.Visibility = Visibility.Visible;
-        double chartHeight = _lastRootHeight switch
-        {
-            > 0 and < 640 => 184,
-            > 0 and < 740 => 206,
-            _ => 232
+            VirtualKey.Left => _crosshairSample - 1 ?? latest,
+            VirtualKey.Right => _crosshairSample + 1 ?? latest,
+            VirtualKey.Home => 0,
+            VirtualKey.End => latest,
+            _ => null
         };
-        if (Math.Abs(ChartsRowDefinition.Height.Value - chartHeight) > 0.5)
+        if (sample is not int wanted || latest < 0) return;
+        e.Handled = true;
+        ShowCrosshair(Math.Clamp(wanted, 0, latest));
+        FrameworkElementAutomationPeer.FromElement(HistoryPlot)?.RaiseNotificationEvent(
+            AutomationNotificationKind.ActionCompleted,
+            AutomationNotificationProcessing.MostRecent,
+            CrosshairText.Text,
+            "HistorySample");
+    }
+
+    private void ShowCrosshair(int? sample)
+    {
+        _crosshairSample = sample;
+        RenderCrosshair();
+    }
+
+    private void RenderCrosshair()
+    {
+        var scale = _historyScale;
+        if (_crosshairSample is not int wanted || scale.Samples == 0)
         {
-            ChartsRowDefinition.Height = new GridLength(chartHeight);
-        }
-    }
-
-    private void OnThemeChanged()
-    {
-        ApplyChartColorsForTheme();
-        if (_scratchpadInitialized)
-        {
-            SyncInkPenColorForTheme(recolorExistingStrokes: true);
-            _lastAppliedTheme = ActualTheme;
-        }
-    }
-
-    private ElementTheme ResolveEffectiveTheme()
-    {
-        if (IsLoaded) return ActualTheme;
-        if (App.MainWindowInstance?.Content is FrameworkElement root) return root.ActualTheme;
-        return ActualTheme;
-    }
-
-    private void ApplyChartColorsForTheme()
-    {
-        bool isLight = ResolveEffectiveTheme() == ElementTheme.Light;
-
-        var cpuStroke = new SolidColorBrush(isLight
-            ? Color.FromArgb(255, 2, 132, 199)
-            : Color.FromArgb(255, 56, 189, 248));
-
-        var cpuAreaFill = new LinearGradientBrush
-        {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(0, 1),
-            GradientStops =
-            {
-                new GradientStop
-                {
-                    Color = isLight ? Color.FromArgb(68, 2, 132, 199) : Color.FromArgb(74, 56, 189, 248),
-                    Offset = 0.0
-                },
-                new GradientStop
-                {
-                    Color = isLight ? Color.FromArgb(10, 2, 132, 199) : Color.FromArgb(10, 56, 189, 248),
-                    Offset = 1.0
-                }
-            }
-        };
-
-        var privStroke = new SolidColorBrush(isLight
-            ? Color.FromArgb(255, 13, 148, 136)
-            : Color.FromArgb(255, 45, 212, 191));
-
-        var gridStroke = new SolidColorBrush(isLight
-            ? Color.FromArgb(26, 0, 0, 0)
-            : Color.FromArgb(26, 255, 255, 255));
-
-        var barFill = new SolidColorBrush(isLight
-            ? Color.FromArgb(255, 37, 99, 235)
-            : Color.FromArgb(255, 96, 165, 250));
-        var barBorder = new SolidColorBrush(isLight
-            ? Color.FromArgb(255, 29, 78, 216)
-            : Color.FromArgb(255, 59, 130, 246));
-        var trackBg = new SolidColorBrush(isLight
-            ? Color.FromArgb(14, 0, 0, 0)
-            : Color.FromArgb(18, 255, 255, 255));
-        var valueFg = new SolidColorBrush(isLight
-            ? Color.FromArgb(166, 0, 0, 0)
-            : Color.FromArgb(200, 255, 255, 255));
-
-        CpuLinePolyline.Stroke = cpuStroke;
-        CpuAreaPolygon.Fill = cpuAreaFill;
-        CpuEndDot.Fill = cpuStroke;
-        CpuLegendDot.Fill = cpuStroke;
-
-        PrivateMemPolyline.Stroke = privStroke;
-        PrivateMemEndDot.Fill = privStroke;
-        PrivateMemLegendDot.Fill = privStroke;
-
-        GridLine100.Stroke = gridStroke;
-        GridLine75.Stroke = gridStroke;
-        GridLine50.Stroke = gridStroke;
-        GridLine25.Stroke = gridStroke;
-        GridLine0.Stroke = gridStroke;
-
-        foreach (var slot in _topMemorySlots)
-        {
-            slot.TrackBorder.Background = trackBg;
-            slot.BarFill.Background = barFill;
-            slot.BarFill.BorderBrush = barBorder;
-            slot.ValueText.Foreground = valueFg;
-        }
-    }
-
-    private void LayoutTelemetryGridLines(double width, double height)
-    {
-        if (width <= 2 || height <= 2) return;
-        const double padTop = 4;
-        const double padBottom = 4;
-        double innerH = Math.Max(1, height - padTop - padBottom);
-
-        PositionGridLine(GridLine100, width, padTop);
-        PositionGridLine(GridLine75, width, padTop + innerH * 0.25);
-        PositionGridLine(GridLine50, width, padTop + innerH * 0.50);
-        PositionGridLine(GridLine25, width, padTop + innerH * 0.75);
-        PositionGridLine(GridLine0, width, padTop + innerH);
-    }
-
-    private static void PositionGridLine(Microsoft.UI.Xaml.Shapes.Line line, double width, double y)
-    {
-        line.X1 = 0;
-        line.X2 = width;
-        line.Y1 = y;
-        line.Y2 = y;
-    }
-
-    private void RenderTelemetryChart(SysinternalsMonitorStore store)
-    {
-        var labels = store.TimeLabels;
-        var cpu = store.CpuHistory;
-        int count = Math.Min(labels.Count, cpu.Count);
-
-        double w = TelemetryPlotCanvas.ActualWidth;
-        double h = TelemetryPlotCanvas.ActualHeight;
-
-        if (count == 0)
-        {
-            TelemetryChartEmptyText.Visibility = Visibility.Visible;
-            CpuAreaPolygon.Points.Clear();
-            CpuLinePolyline.Points.Clear();
-            PrivateMemPolyline.Points.Clear();
-            CpuEndDot.Visibility = Visibility.Collapsed;
-            PrivateMemEndDot.Visibility = Visibility.Collapsed;
-            PrivateMemPolyline.Visibility = Visibility.Collapsed;
-            PrivateMemLegendItem.Visibility = Visibility.Collapsed;
-            TimeAxisStartText.Text = string.Empty;
-            TimeAxisMidText.Text = string.Empty;
-            TimeAxisEndText.Text = string.Empty;
+            HistoryCrosshair.Visibility = Visibility.Collapsed;
             return;
         }
 
-        TelemetryChartEmptyText.Visibility = Visibility.Collapsed;
-        if (w <= 8 || h <= 8) return;
-
-        LayoutTelemetryGridLines(w, h);
-
-        const double padTop = 4;
-        const double padBottom = 4;
-        double innerH = Math.Max(1, h - padTop - padBottom);
-        double baselineY = padTop + innerH;
-
-        RenderCpuSeries(cpu, count, w, h, padTop, innerH, baselineY);
-        RenderPrivateMemorySeries(store, count, w, h, padTop, innerH);
-        RenderTimeAxis(labels, count);
+        HistoryCrosshair.Visibility = Visibility.Visible;
+        var store = App.MonitorStore;
+        int sample = Math.Min(wanted, scale.Samples - 1);
+        CrosshairText.Text = FormatSample(store.TimeLabels[sample], store.CpuHistory[sample], store.PrivateMemoryHistory[sample]);
+        CrosshairReadout.Measure(s_unbounded);
+        double x = scale.SampleX(sample);
+        CrosshairLine.X1 = CrosshairLine.X2 = x;
+        CrosshairLine.Y2 = scale.Height;
+        Canvas.SetLeft(CrosshairReadout, scale.ReadoutLeft(x, CrosshairReadout.DesiredSize.Width));
     }
 
-    private static double MapPercentToY(double pct, double padTop, double innerH)
-        => padTop + (1.0 - Math.Clamp(pct, 0.0, 100.0) / 100.0) * innerH;
+    private void TopAppsAxis_SizeChanged(object sender, SizeChangedEventArgs e) => RenderTopApps();
 
-    private void RenderCpuSeries(
-        System.Collections.Generic.IReadOnlyList<double> cpu,
-        int count,
-        double width,
-        double height,
-        double padTop,
-        double innerH,
-        double baselineY)
+    private void RenderTopApps()
     {
-        var cpuLinePts = CpuLinePolyline.Points;
-        var cpuAreaPts = CpuAreaPolygon.Points;
-        cpuLinePts.Clear();
-        cpuAreaPts.Clear();
+        var apps = TopApps(App.MonitorStore.Processes, TopAppCount);
+        var axis = MemoryAxis(apps.Count > 0 ? apps[0].PrivateMb : 0);
 
-        if (count == 1)
+        while (_topApps.Count > apps.Count) _topApps.RemoveAt(_topApps.Count - 1);
+        while (_topApps.Count < apps.Count) _topApps.Add(new TopAppBar());
+        for (int i = 0; i < apps.Count; i++)
         {
-            double y = MapPercentToY(cpu[0], padTop, innerH);
-            double xRight = Math.Max(8, width - 4);
-            double xLeft = Math.Max(0, xRight - 16);
-
-            cpuLinePts.Add(new Point(xLeft, y));
-            cpuLinePts.Add(new Point(xRight, y));
-
-            cpuAreaPts.Add(new Point(xLeft, baselineY));
-            cpuAreaPts.Add(new Point(xLeft, y));
-            cpuAreaPts.Add(new Point(xRight, y));
-            cpuAreaPts.Add(new Point(xRight, baselineY));
-
-            Canvas.SetLeft(CpuEndDot, xRight - 3.5);
-            Canvas.SetTop(CpuEndDot, y - 3.5);
-            CpuEndDot.Visibility = Visibility.Visible;
-            return;
+            _topApps[i].Show(apps[i], axis, dimmed: _appFilter is not null && !IsSameApp(apps[i].Name, _appFilter));
         }
 
-        cpuAreaPts.Add(new Point(0, baselineY));
-        double lastX = 0;
-        double lastY = baselineY;
-        for (int i = 0; i < count; i++)
+        TopAppsEmptyText.Visibility = apps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        int ticks = apps.Count == 0 ? 0 : axis.Steps + 1;
+        foreach (var (label, tick) in Ticks(TopAppsAxis, ticks, NewTickLabel))
         {
-            double x = (i / (double)(count - 1)) * width;
-            double y = MapPercentToY(cpu[i], padTop, innerH);
-            var pt = new Point(x, y);
-            cpuLinePts.Add(pt);
-            cpuAreaPts.Add(pt);
-            lastX = x;
-            lastY = y;
-        }
-        cpuAreaPts.Add(new Point(lastX, baselineY));
-
-        Canvas.SetLeft(CpuEndDot, Math.Clamp(lastX - 3.5, 0, Math.Max(0, width - 7)));
-        Canvas.SetTop(CpuEndDot, Math.Clamp(lastY - 3.5, 0, Math.Max(0, height - 7)));
-        CpuEndDot.Visibility = Visibility.Visible;
-    }
-
-    private void RenderPrivateMemorySeries(
-        SysinternalsMonitorStore store,
-        int count,
-        double width,
-        double height,
-        double padTop,
-        double innerH)
-    {
-        var priv = store.PrivateMemoryHistory;
-        var privPts = PrivateMemPolyline.Points;
-        privPts.Clear();
-
-        if (!store.HasPrivateMemoryPercentHistory || priv.Count < count)
-        {
-            PrivateMemPolyline.Visibility = Visibility.Collapsed;
-            PrivateMemEndDot.Visibility = Visibility.Collapsed;
-            PrivateMemLegendItem.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        PrivateMemLegendItem.Visibility = Visibility.Visible;
-        PrivateMemPolyline.Visibility = Visibility.Visible;
-
-        double lastPrivX = -1;
-        double lastPrivY = -1;
-
-        if (count == 1)
-        {
-            if (!double.IsNaN(priv[0]))
-            {
-                double y = MapPercentToY(priv[0], padTop, innerH);
-                double xRight = Math.Max(8, width - 4);
-                double xLeft = Math.Max(0, xRight - 16);
-                privPts.Add(new Point(xLeft, y));
-                privPts.Add(new Point(xRight, y));
-                lastPrivX = xRight;
-                lastPrivY = y;
-            }
-        }
-        else
-        {
-            for (int i = 0; i < count; i++)
-            {
-                if (double.IsNaN(priv[i])) continue;
-                double x = (i / (double)(count - 1)) * width;
-                double y = MapPercentToY(priv[i], padTop, innerH);
-                privPts.Add(new Point(x, y));
-                lastPrivX = x;
-                lastPrivY = y;
-            }
-        }
-
-        if (lastPrivX >= 0)
-        {
-            Canvas.SetLeft(PrivateMemEndDot, Math.Clamp(lastPrivX - 3.5, 0, Math.Max(0, width - 7)));
-            Canvas.SetTop(PrivateMemEndDot, Math.Clamp(lastPrivY - 3.5, 0, Math.Max(0, height - 7)));
-            PrivateMemEndDot.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            PrivateMemEndDot.Visibility = Visibility.Collapsed;
+            label.Text = axis.TickLabel(tick);
+            label.Measure(s_unbounded);
+            Canvas.SetLeft(label, axis.TickOffset(tick, TopAppsAxis.ActualWidth) - label.DesiredSize.Width / 2);
         }
     }
 
-    private void RenderTimeAxis(System.Collections.Generic.IReadOnlyList<string> labels, int count)
+    private void TopApp_Click(object sender, RoutedEventArgs e)
     {
-        string endLbl = labels[count - 1];
-        string startLbl = count >= 2 ? labels[0] : string.Empty;
-        string midLbl = count >= 4 ? labels[count / 2] : string.Empty;
-        if (!string.Equals(TimeAxisStartText.Text, startLbl, StringComparison.Ordinal)) TimeAxisStartText.Text = startLbl;
-        if (!string.Equals(TimeAxisMidText.Text, midLbl, StringComparison.Ordinal)) TimeAxisMidText.Text = midLbl;
-        if (!string.Equals(TimeAxisEndText.Text, endLbl, StringComparison.Ordinal)) TimeAxisEndText.Text = endLbl;
+        string app = ((TopAppBar)((FrameworkElement)sender).DataContext).App;
+        FilterToApp(_appFilter is not null && IsSameApp(app, _appFilter) ? null : app);
     }
 
-    private void RenderTopMemoryBars(SysinternalsMonitorStore store)
+    private void ClearAppFilter_Click(object sender, RoutedEventArgs e)
     {
-        var top = store.TopPrivateConsumers;
-        if (top.Count == 0)
-        {
-            if (_lastTopMemoryFingerprint.Length > 0 || TopMemoryEmptyText.Visibility != Visibility.Visible)
-            {
-                _lastTopMemoryFingerprint = string.Empty;
-                TopMemoryEmptyText.Visibility = Visibility.Visible;
-                TopMemoryScaleLabel.Text = string.Empty;
-                TopMemoryMidAxisText.Text = string.Empty;
-                TopMemoryMaxAxisText.Text = string.Empty;
-                foreach (var slot in _topMemorySlots)
-                {
-                    slot.RowRoot.Visibility = Visibility.Collapsed;
-                }
-            }
-            return;
-        }
-
-        TopMemoryEmptyText.Visibility = Visibility.Collapsed;
-
-        double panelW = TopMemoryBarsPanel.ActualWidth;
-        double trackWidth = Math.Max(24.0, panelW - 108.0 - 68.0 - 12.0);
-
-        var fp = new StringBuilder(128);
-        fp.Append((int)Math.Round(trackWidth)).Append('|');
-        int visibleCount = Math.Min(TopMemorySlotCount, top.Count);
-        for (int i = 0; i < visibleCount; i++)
-        {
-            fp.Append(top[i].Label).Append(':').Append(Math.Round(top[i].ValueMb, 1)).Append(';');
-        }
-        string fingerprint = fp.ToString();
-        if (string.Equals(_lastTopMemoryFingerprint, fingerprint, StringComparison.Ordinal))
-        {
-            return;
-        }
-        _lastTopMemoryFingerprint = fingerprint;
-
-        double maxMb = top[0].ValueMb;
-        double step = NiceAxisStep(maxMb, 4);
-        double axisMax = Math.Max(1.0, Math.Ceiling(maxMb / step) * step);
-
-        for (int i = 0; i < TopMemorySlotCount; i++)
-        {
-            var slot = _topMemorySlots[i];
-            if (i < visibleCount)
-            {
-                var item = top[i];
-                slot.RowRoot.Visibility = Visibility.Visible;
-                slot.NameText.Text = item.Label;
-                slot.ValueText.Text = FormatMemoryMb(item.ValueMb);
-                slot.BarFill.Width = Math.Clamp((item.ValueMb / axisMax) * trackWidth, 4.0, trackWidth);
-                slot.RowToolTip.Content = $"{item.Label} — {item.ValueMb:N1} MB private memory";
-            }
-            else
-            {
-                slot.RowRoot.Visibility = Visibility.Collapsed;
-            }
-        }
-
-        TopMemoryMidAxisText.Text = FormatAxisMb(axisMax * 0.5);
-        TopMemoryMaxAxisText.Text = FormatAxisMb(axisMax);
-        TopMemoryScaleLabel.Text = $"Scale: {FormatAxisMb(axisMax)}";
+        FilterToApp(null);
+        ProcessFilterBox.Focus(FocusState.Programmatic);
     }
 
-    private static string FormatMemoryMb(double mb)
+    private void FilterToApp(string? app)
     {
-        if (mb >= 1024.0) return $"{mb / 1024.0:F2} GB";
-        return $"{mb:F0} MB";
-    }
-
-    private static string FormatAxisMb(double mb)
-    {
-        if (mb >= 1024.0) return $"{mb / 1024.0:F1} GB";
-        return $"{mb:F0} MB";
+        _appFilter = app;
+        AppFilterText.Text = app ?? string.Empty;
+        AutomationProperties.SetName(ClearAppFilterButton, $"Clear filter: {app}");
+        ClearAppFilterButton.Visibility = app is null ? Visibility.Collapsed : Visibility.Visible;
+        ApplyProcessFilter();
+        RenderTopApps();
+        RenderSummary();
     }
 
     private void SyncTableControlsFromStore()
@@ -774,7 +512,6 @@ public sealed partial class LiveMonitorPage : Page
             _syncingControls = false;
         }
 
-        ApplyProcessFilter(store.ProcessFilterText);
         ApplyProcessTreeMode(store.ProcessTreeEnabled);
         ApplyConnectionFilter(store.ConnectionFilterText);
         ApplyConnectionGrouping(store.ConnectionGroupByState);
@@ -807,90 +544,57 @@ public sealed partial class LiveMonitorPage : Page
         var store = App.MonitorStore;
         var status = store.GetSectionStatus(store.ActiveSection);
 
-        bool bannerWasOpen = MissingToolBanner.IsOpen;
+        if (!status.HasToolsAvailable)
+        {
+            (MissingToolBanner.Title, MissingToolBanner.Message) = DescribeProblem(status.State);
+            ToolTipService.SetToolTip(MissingToolBanner, status.Message);
+        }
+        // WinUI announces a bar as it opens, with the text it has then, and only when the bar is already visible.
+        MissingToolBanner.Visibility = status.HasToolsAvailable ? Visibility.Collapsed : Visibility.Visible;
         MissingToolBanner.IsOpen = !status.HasToolsAvailable;
-        MissingToolBanner.Title = status.State switch
-        {
-            "eula_required" => "Sysinternals EULA acceptance required",
-            "error" => "Sysinternals sampling error",
-            _ => "Sysinternals CLI required"
-        };
-        MissingToolBanner.Message = status.Message;
-        if (bannerWasOpen != MissingToolBanner.IsOpen)
-        {
-            UpdateProcessesInspectorLayout();
-        }
 
-        if (store.ActiveSection == MonitorSection.Scratchpad)
+        RenderSummary();
+        if (store.ActiveSection != MonitorSection.Processes) return;
+
+        PlaceProcesses();
+        CpuUsageText.Text = CpuUsage(store);
+        MemoryUsageText.Text = MemoryUsage(store);
+        RenderHistory();
+        RenderTopApps();
+    }
+
+    private static string CpuUsage(SysinternalsMonitorStore store) => FormatCpuUsage(store.LatestCpuPercent);
+
+    private static string MemoryUsage(SysinternalsMonitorStore store) => FormatMemoryUsage(
+        store.LatestPrivateMemoryGb,
+        store.LatestPrivateMemoryPercent,
+        store.PhysicalMemoryGb);
+
+    private void RenderSummary()
+    {
+        var store = App.MonitorStore;
+        bool connections = store.ActiveSection == MonitorSection.Connections;
+        int rows = connections ? store.Connections.Count : store.Processes.Count;
+        string subject = connections ? "connections" : "processes";
+
+        if (rows == 0)
         {
-            SetLiveStatsSummary(string.Empty);
+            bool sampling = !store.IsPaused && store.GetSectionStatus(store.ActiveSection).HasToolsAvailable;
+            SetLiveStatsSummary(store.IsPaused ? "Paused" : sampling ? $"Reading {subject}" : string.Empty);
             return;
         }
 
-        if (store.ActiveSection == MonitorSection.Connections)
+        string count = connections
+            ? $"{store.TotalRawEndpoints:N0} connections ({rows:N0} unique, {store.Ipv6RawEndpoints:N0} IPv6)"
+            : FormatProcessCount(store.Processes.Count(PassesFilter), rows);
+        bool chartsGone = !connections && ChartsGrid.Visibility == Visibility.Collapsed;
+        SetLiveStatsSummary(string.Join("  •  ", new[]
         {
-            if (store.Connections.Count > 0)
-            {
-                SetLiveStatsSummary(store.IsPaused
-                    ? $"Paused  •  {store.TotalRawEndpoints} connections ({store.Connections.Count} unique, {store.Ipv6RawEndpoints} IPv6)"
-                    : $"{store.TotalRawEndpoints} connections ({store.Connections.Count} unique, {store.Ipv6RawEndpoints} IPv6) via tcpvcon");
-            }
-            else if (store.IsPaused)
-            {
-                SetLiveStatsSummary("Paused");
-            }
-            else if (!status.HasToolsAvailable)
-            {
-                SetLiveStatsSummary(string.Empty);
-            }
-            else
-            {
-                SetLiveStatsSummary("Sampling tcpvcon...");
-            }
-            return;
-        }
-
-        if (store.Processes.Count > 0)
-        {
-            SetLiveStatsSummary(store.IsPaused
-                ? $"Paused  •  {store.Processes.Count} processes"
-                : $"{store.Processes.Count} processes via pslist");
-        }
-        else if (store.IsPaused)
-        {
-            SetLiveStatsSummary("Paused");
-        }
-        else if (!status.HasToolsAvailable)
-        {
-            SetLiveStatsSummary(string.Empty);
-        }
-        else
-        {
-            SetLiveStatsSummary("Sampling pslist...");
-        }
-
-        string cpuText = store.LatestCpuPercent is double cpuPct
-            ? $"CPU {cpuPct:F0}%"
-            : "CPU —";
-
-        string privText;
-        if (store.PhysicalMemoryGb is double physGb && physGb > 0 && store.LatestPrivateMemoryPercent is double privPct)
-        {
-            privText = $"Private memory {privPct:F0}% ({store.LatestPrivateMemoryGb:F1} / {physGb:F1} GB)";
-        }
-        else
-        {
-            privText = $"Private memory {store.LatestPrivateMemoryGb:F1} GB";
-        }
-        string readout = $"{cpuText}  •  {privText}";
-        if (!string.Equals(_lastCpuMemReadout, readout, StringComparison.Ordinal))
-        {
-            _lastCpuMemReadout = readout;
-            CpuMemReadout.Text = readout;
-        }
-
-        RenderTelemetryChart(store);
-        RenderTopMemoryBars(store);
+            store.IsPaused ? "Paused" : null,
+            count,
+            chartsGone ? CpuUsage(store) : null,
+            chartsGone ? MemoryUsage(store) : null
+        }.OfType<string>()));
     }
 
     private void SetLiveStatsSummary(string text)
@@ -898,38 +602,21 @@ public sealed partial class LiveMonitorPage : Page
         if (string.Equals(_lastLiveStatsSummary, text, StringComparison.Ordinal)) return;
         _lastLiveStatsSummary = text;
         LiveStatsSummary.Text = text;
-        LiveStatsSummary.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
         _liveStatsToolTip.Content = string.IsNullOrEmpty(text) ? null : text;
     }
 
     private void SyncSectionUi(MonitorSection section)
     {
-        int idx = section switch
-        {
-            MonitorSection.Connections => 1,
-            MonitorSection.Scratchpad => 2,
-            _ => 0
-        };
-        if (ModeSegmented.SelectedIndex != idx)
-        {
-            _syncingControls = true;
-            try
-            {
-                ModeSegmented.SelectedIndex = idx;
-            }
-            finally
-            {
-                _syncingControls = false;
-            }
-        }
-
-        ProcessesView.Visibility = section == MonitorSection.Processes ? Visibility.Visible : Visibility.Collapsed;
-        ConnectionsView.Visibility = section == MonitorSection.Connections ? Visibility.Visible : Visibility.Collapsed;
-        ScratchpadView.Visibility = section == MonitorSection.Scratchpad ? Visibility.Visible : Visibility.Collapsed;
-        TelemetryHeaderActions.Visibility = section == MonitorSection.Scratchpad ? Visibility.Collapsed : Visibility.Visible;
+        SelectTab(section);
+        ProcessesCard.Visibility = section == MonitorSection.Processes ? Visibility.Visible : Visibility.Collapsed;
+        ConnectionsCard.Visibility = section == MonitorSection.Connections ? Visibility.Visible : Visibility.Collapsed;
+        ArrangeSection();
         LaunchGuiToolLabel.Text = section == MonitorSection.Connections ? "TCPView" : "Process Explorer";
         SyncGuiLaunchButtonUi();
     }
+
+    private void SelectTab(MonitorSection section)
+        => SectionTabs.SelectedItem = section == MonitorSection.Connections ? ConnectionsTab : ProcessesTab;
 
     private void SyncGuiLaunchButtonUi()
     {
@@ -943,7 +630,7 @@ public sealed partial class LiveMonitorPage : Page
             LaunchGuiToolButton,
             tool is not null
                 ? $"Launch {tool.DisplayName}"
-                : $"{displayName} is not installed in the active Sysinternals directory.");
+                : $"{displayName} is not in the Sysinternals folder that SysHub uses.");
     }
 
     private void SyncPauseButtonUi()
@@ -954,217 +641,139 @@ public sealed partial class LiveMonitorPage : Page
         AutomationProperties.SetName(PauseToggleButton, paused ? "Resume monitoring" : "Pause monitoring");
     }
 
-    private void SyncInkPenColorForTheme(bool recolorExistingStrokes)
+    /// <summary>
+    /// Shows Processes, selects the live process with this PID, and opens the inspector on it. A filter
+    /// that hides the process is cleared, so its row can be seen.
+    /// </summary>
+    internal async Task OpenInspectorAsync(int pid)
     {
-        if (!_scratchpadInitialized || ScratchpadInkToolbar is null || ScratchpadInkCanvas is null) return;
-        try
+        if (!_isActive) return;
+
+        var store = App.MonitorStore;
+        string endpointName = store.Connections.FirstOrDefault(endpoint => endpoint.Pid == pid)?.ProcessName ?? string.Empty;
+        if (store.ActiveSection != MonitorSection.Processes)
         {
-            bool isDark = ActualTheme == ElementTheme.Dark;
-            Color nextDefault = isDark ? DarkDefaultInkColor : LightDefaultInkColor;
-
-            if (ScratchpadInkToolbar.GetToolButton(InkToolbarTool.BallpointPen) is InkToolbarBallpointPenButton pen)
-            {
-                pen.SelectedBrushIndex = isDark ? 1 : 0;
-            }
-            if (ScratchpadInkToolbar.GetToolButton(InkToolbarTool.Pencil) is InkToolbarPencilButton pencil)
-            {
-                pencil.SelectedBrushIndex = isDark ? 1 : 0;
-            }
-
-            if (ScratchpadInkToolbar.ActiveTool is not InkToolbarHighlighterButton)
-            {
-                var attrs = ScratchpadInkCanvas.InkPresenter.CopyDefaultDrawingAttributes();
-                if (!attrs.DrawAsHighlighter)
-                {
-                    attrs.Color = nextDefault;
-                    ScratchpadInkCanvas.InkPresenter.UpdateDefaultDrawingAttributes(attrs);
-                }
-            }
-
-            if (recolorExistingStrokes && _lastAppliedTheme != ElementTheme.Default && _lastAppliedTheme != ActualTheme)
-            {
-                if (RecolorDefaultStrokes(_lastAppliedTheme, ActualTheme))
-                {
-                    _ = PersistScratchpadInkAsync();
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            App.LogUiError("LiveMonitorPage.SyncInkPenColorForTheme", ex);
-        }
-    }
-
-    private bool RecolorDefaultStrokes(ElementTheme fromTheme, ElementTheme toTheme)
-    {
-        if (!_scratchpadInitialized || ScratchpadInkCanvas is null) return false;
-
-        bool wasDark = fromTheme == ElementTheme.Dark;
-        Color nextDefault = toTheme == ElementTheme.Dark ? DarkDefaultInkColor : LightDefaultInkColor;
-        bool changedAny = false;
-
-        foreach (var stroke in ScratchpadInkCanvas.InkPresenter.StrokeContainer.GetStrokes())
-        {
-            var strokeAttrs = stroke.DrawingAttributes;
-            if (strokeAttrs.DrawAsHighlighter) continue;
-
-            bool matchesPriorDefault = wasDark
-                ? (strokeAttrs.Color == DarkDefaultInkColor || strokeAttrs.Color == PureWhiteColor)
-                : (strokeAttrs.Color == LightDefaultInkColor || strokeAttrs.Color == PureBlackColor);
-
-            if (matchesPriorDefault)
-            {
-                strokeAttrs.Color = nextDefault;
-                stroke.DrawingAttributes = strokeAttrs;
-                changedAny = true;
-            }
-        }
-
-        return changedAny;
-    }
-
-    private async Task PersistScratchpadInkAsync()
-    {
-        if (!_scratchpadInitialized || !_scratchpadRestored || ScratchpadInkCanvas is null)
-        {
-            return;
-        }
-
-        if (_inkSaving)
-        {
-            _inkSavePending = true;
-            return;
-        }
-
-        _inkSaving = true;
-        try
-        {
-            do
-            {
-                _inkSavePending = false;
-                var container = ScratchpadInkCanvas.InkPresenter.StrokeContainer;
-                if (container.GetStrokes().Count == 0)
-                {
-                    App.MonitorStore.ScratchpadInkBytes = null;
-                    App.MonitorStore.ScratchpadInkTheme = null;
-                    continue;
-                }
-
-                using var stream = new InMemoryRandomAccessStream();
-                await container.SaveAsync(stream);
-                stream.Seek(0);
-                using var ms = new MemoryStream();
-                await stream.AsStreamForRead().CopyToAsync(ms);
-                App.MonitorStore.ScratchpadInkBytes = ms.ToArray();
-                App.MonitorStore.ScratchpadInkTheme = ActualTheme;
-            }
-            while (_inkSavePending);
-        }
-        catch (Exception ex)
-        {
-            App.LogUiError("LiveMonitorPage.PersistScratchpadInk", ex);
-        }
-        finally
-        {
-            _inkSaving = false;
-        }
-    }
-
-    private async Task RestoreScratchpadInkAsync()
-    {
-        if (!_scratchpadInitialized || ScratchpadInkCanvas is null) return;
-
-        var bytes = App.MonitorStore.ScratchpadInkBytes;
-        if (bytes is null || bytes.Length == 0)
-        {
-            _scratchpadRestored = true;
-            return;
-        }
-
-        try
-        {
-            using var stream = new InMemoryRandomAccessStream();
-            using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
-            {
-                writer.WriteBytes(bytes);
-                await writer.StoreAsync();
-                writer.DetachStream();
-            }
-            stream.Seek(0);
-            await ScratchpadInkCanvas.InkPresenter.StrokeContainer.LoadAsync(stream);
-            _scratchpadRestored = true;
-
+            await SwitchToSectionAsync("processes", store.ProcessTreeEnabled);
             if (!_isActive) return;
+        }
 
-            if (App.MonitorStore.ScratchpadInkTheme is ElementTheme savedTheme &&
-                savedTheme != ElementTheme.Default &&
-                savedTheme != ActualTheme)
-            {
-                RecolorDefaultStrokes(savedTheme, ActualTheme);
-                App.MonitorStore.ScratchpadInkTheme = ActualTheme;
-                await PersistScratchpadInkAsync();
-            }
-        }
-        catch (Exception ex)
-        {
-            App.LogUiError("LiveMonitorPage.RestoreScratchpadInk", ex);
-        }
+        var process = store.Processes.FirstOrDefault(candidate => candidate.Pid == pid);
+        if (process is not null) ShowProcess(process);
+        await InspectInPlaceAsync(process, process, pid, endpointName);
     }
 
-    private async Task OpenInspectorForProcessAsync(LiveProcessRow row)
+    /// <summary>Highlights the process and scrolls to it. A filter that hides it is cleared.</summary>
+    private void ShowProcess(LiveProcessRow process)
     {
-        if (!_isActive) return;
-        ProcessInspector.Visibility = Visibility.Visible;
-        UpdateProcessesInspectorLayout();
-        await ProcessInspector.InspectProcessAsync(row);
+        if (!PassesFilter(process)) ClearProcessFilters();
+        SelectProcess(process);
+        _ = HubTable.BringIntoView(ProcessesTableView, IndexInTable(process));
     }
 
-    private async Task OpenInspectorForPidAsync(int pid, uint generation, string processName)
+    /// <summary>Opens the inspector beside the view on screen. The process is null when no sample has it.</summary>
+    private Task InspectInPlaceAsync(object? opener, LiveProcessRow? process, int pid, string name)
     {
-        if (!_isActive) return;
-        ProcessInspector.Visibility = Visibility.Visible;
-        UpdateProcessesInspectorLayout();
-        await ProcessInspector.InspectProcessAsync(pid, generation, processName);
+        _inspectorOpener = opener;
+        ShowInspector(true);
+        return process is not null
+            ? ProcessInspector.InspectProcessAsync(process)
+            : ProcessInspector.InspectProcessAsync(pid, generation: 0, name);
     }
 
-    private void CloseInspectorDrawer(bool notifyService)
+    private void ClearProcessFilters()
     {
-        if (notifyService)
-        {
-            ProcessInspector.HandleHostNavigatedFrom();
-        }
-        ProcessInspector.Visibility = Visibility.Collapsed;
-        UpdateProcessesInspectorLayout();
+        App.MonitorStore.ProcessFilterText = string.Empty;
+        ProcessFilterBox.Text = string.Empty;
+        FilterToApp(null);
+    }
+
+    private void ShowInspector(bool open)
+    {
+        ProcessInspector.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        ArrangeSection();
+    }
+
+    private void CloseInspectorOnLeave()
+    {
+        ProcessInspector.HandleHostNavigatedFrom();
+        ShowInspector(false);
     }
 
     private void ProcessInspector_CloseRequested(object? sender, EventArgs e)
     {
-        ProcessInspector.Visibility = Visibility.Collapsed;
-        UpdateProcessesInspectorLayout();
+        ShowInspector(false);
+        if (App.MonitorStore.ActiveSection == MonitorSection.Connections)
+        {
+            int highlighted = IndexInView(ConnectionsTableView, HighlightedConnection);
+            int opener = IndexInView(ConnectionsTableView, _inspectorOpener as LiveConnectionRow);
+            _ = HubTable.FocusRow(ConnectionsTableView, RowToFocus(highlighted, opener), ConnectionFilterBox);
+        }
+        else
+        {
+            int highlighted = IndexInTable(HighlightedProcess);
+            int opener = IndexInTable(_inspectorOpener as LiveProcessRow);
+            _ = HubTable.FocusRow(ProcessesTableView, RowToFocus(highlighted, opener), ProcessFilterBox);
+        }
     }
+
+    /// <summary>
+    /// The process the user sees highlighted. The selected process has no highlight while a filter hides it.
+    /// </summary>
+    private LiveProcessRow? HighlightedProcess => (ProcessesTableView.SelectedItem as ProcessTableRow)?.Process;
+
+    private LiveConnectionRow? HighlightedConnection => ConnectionsTableView.SelectedItem as LiveConnectionRow;
+
+    private void SelectProcess(LiveProcessRow process)
+    {
+        _selectedProcess = process;
+        RestoreSelection();
+    }
+
+    private void RestoreSelection()
+    {
+        int index = IndexInTable(_selectedProcess);
+        if (index != ProcessesTableView.SelectedIndex) HubTable.Select(ProcessesTableView, index);
+    }
+
+    /// <summary>
+    /// Changes the rows, then highlights the selected process again. The table can drop the highlight while its
+    /// rows change. The user did not ask for that, so the selected process stays the same.
+    /// </summary>
+    private void ChangeRows(Action change)
+    {
+        bool alreadyPlacing = _placingRows;
+        _placingRows = true;
+        try
+        {
+            change();
+            RestoreSelection();
+        }
+        finally
+        {
+            _placingRows = alreadyPlacing;
+        }
+    }
+
+    /// <summary>The position of the process in the table. The table neither sorts nor filters, so it is the position in the rows.</summary>
+    private int IndexInTable(LiveProcessRow? process)
+    {
+        if (process is null) return -1;
+        for (int i = 0; i < _processRows.Count; i++)
+        {
+            if (ReferenceEquals(_processRows[i].Process, process)) return i;
+        }
+        return -1;
+    }
+
+    private static int IndexInView(TableView table, object? item)
+        => item is null ? -1 : table.Items.IndexOf(item);
 
     internal async Task SwitchToSectionAsync(string tag, bool enableTree = false, bool groupState = false)
     {
-        var section = tag switch
-        {
-            "connections" => MonitorSection.Connections,
-            "scratchpad" => MonitorSection.Scratchpad,
-            _ => MonitorSection.Processes
-        };
-
-        if (App.MonitorStore.ActiveSection == MonitorSection.Scratchpad && section != MonitorSection.Scratchpad)
-        {
-            await PersistScratchpadInkAsync();
-        }
-
-        await App.MonitorStore.SetActiveSectionAsync(section);
+        await App.MonitorStore.SetActiveSectionAsync(ParseSection(tag));
         SyncSectionUi(App.MonitorStore.ActiveSection);
 
-        if (App.MonitorStore.ActiveSection == MonitorSection.Scratchpad)
-        {
-            await EnsureScratchpadInitializedAsync();
-        }
-        else if (App.MonitorStore.ActiveSection == MonitorSection.Processes)
+        if (App.MonitorStore.ActiveSection == MonitorSection.Processes)
         {
             App.MonitorStore.ProcessTreeEnabled = enableTree;
             _syncingControls = true;
@@ -1184,52 +793,56 @@ public sealed partial class LiveMonitorPage : Page
         RenderFromStore();
     }
 
-    internal Task SwitchToScratchpadAsync() => SwitchToSectionAsync("scratchpad");
+    private static MonitorSection ParseSection(string tag)
+        => tag == "connections" ? MonitorSection.Connections : MonitorSection.Processes;
 
     internal void SetConnectionFilterForDemo(string query)
     {
         ConnectionFilterBox.Text = query;
     }
 
-    private async void ModeSegmented_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void SectionTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
-        if (_syncingControls || !_isLoaded || ProcessesView is null || ConnectionsView is null || ScratchpadView is null) return;
+        MonitorSection? tab = sender.SelectedItem == ConnectionsTab ? MonitorSection.Connections
+            : sender.SelectedItem == ProcessesTab ? MonitorSection.Processes
+            : null;
+        if (tab is null)
+        {
+            // Ctrl+click or Ctrl+Space on the selected tab clears it. The control is still clearing it here, so put it back afterwards.
+            DispatcherQueue.TryEnqueue(() => SelectTab(App.MonitorStore.ActiveSection));
+        }
+
+        if (!_isLoaded || SectionToOpen(tab, App.MonitorStore.ActiveSection) is not { } section) return;
         try
         {
-            if (ModeSegmented.SelectedItem is SegmentedItem item && item.Tag is string tag)
+            bool ok = await App.MonitorStore.SetActiveSectionAsync(section);
+            if (!ok)
             {
-                var section = tag switch
-                {
-                    "connections" => MonitorSection.Connections,
-                    "scratchpad" => MonitorSection.Scratchpad,
-                    _ => MonitorSection.Processes
-                };
-
-                if (App.MonitorStore.ActiveSection == MonitorSection.Scratchpad && section != MonitorSection.Scratchpad)
-                {
-                    await PersistScratchpadInkAsync();
-                }
-
-                bool ok = await App.MonitorStore.SetActiveSectionAsync(section);
-                if (!ok)
-                {
-                    App.MainWindowInstance?.ShowToast("Could not switch Live Monitor section in SysHub Runner.", InfoBarSeverity.Warning);
-                }
-                SyncSectionUi(App.MonitorStore.ActiveSection);
-
-                if (App.MonitorStore.ActiveSection == MonitorSection.Scratchpad)
-                {
-                    await EnsureScratchpadInitializedAsync();
-                }
-
-                RenderFromStore();
+                App.MainWindowInstance?.ShowToast("SysHub could not switch sections. Try again.", InfoBarSeverity.Error, "Section not changed");
             }
+            SyncSectionUi(App.MonitorStore.ActiveSection);
+            RenderFromStore();
         }
         catch (Exception ex)
         {
-            App.LogUiError("LiveMonitorPage.ModeSegmented_SelectionChanged", ex);
-            App.MainWindowInstance?.ShowToast("Could not switch Live Monitor section.", InfoBarSeverity.Warning);
+            App.LogUiError("LiveMonitorPage.SectionTabs_SelectionChanged", ex);
+            App.MainWindowInstance?.ShowToast("SysHub could not switch sections. Try again.", InfoBarSeverity.Error, "Section not changed");
         }
+    }
+
+    // SelectorBar in Windows App SDK 2.7 answers Home and End but ignores the arrow keys.
+    private void SectionTabs_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        var target = e.Key switch
+        {
+            VirtualKey.Left => ProcessesTab,
+            VirtualKey.Right => ConnectionsTab,
+            _ => null
+        };
+        if (target is null) return;
+        target.Focus(FocusState.Keyboard);
+        SectionTabs.SelectedItem = target;
+        e.Handled = true;
     }
 
     private void ProcessTreeToggle_Click(object sender, RoutedEventArgs e)
@@ -1242,152 +855,281 @@ public sealed partial class LiveMonitorPage : Page
 
     private void ApplyProcessTreeMode(bool treeEnabled)
     {
-        var src = App.MonitorStore.ProcessTableSource;
-        if (src is null) return;
+        if (treeEnabled && !_showsTree) _collapsed.Clear();
+        _showsTree = treeEnabled;
+        PlaceProcesses(sortNow: true);
+    }
 
-        if (treeEnabled)
+    private void Expander_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is ProcessTableRow row) Expand(row, !row.IsExpanded);
+    }
+
+    private void Expand(ProcessTableRow row, bool expand)
+    {
+        if (!row.HasChildren || row.IsExpanded == expand) return;
+        if (expand) _collapsed.Remove(row.Process);
+        else _collapsed.Add(row.Process);
+        PlaceProcesses();
+    }
+
+    private void ProcessesTableView_Sorting(object? sender, TableViewSortingEventArgs args)
+    {
+        args.Handled = true;
+        var column = _processColumns.First(entry => entry.Value == args.Column).Key;
+        _sort = _showsTree ? ProcessSort.StartingWith(column) : _sort.Next(column);
+
+        App.MonitorStore.ProcessTreeEnabled = false;
+        ProcessTreeToggle.IsChecked = false;
+        ApplyProcessTreeMode(false);
+    }
+
+    private void PlaceProcesses(bool sortNow = false)
+    {
+        _resortTimer.Stop();
+        var store = App.MonitorStore;
+        long now = Environment.TickCount64;
+        var wait = TimeSpan.Zero;
+        List<LiveProcessRow>? wanted = null;
+        List<TreeLine> lines;
+        if (_showsTree)
         {
-            src.ClearSort();
-            src.ParentBy(
-                item => ((LiveProcessRow)item).Pid,
-                item => ((LiveProcessRow)item).ParentPid);
-            ProcessesTableView.ExpandAllRows();
+            _collapsed.IntersectWith(store.Processes);
+            lines = ArrangeTree(store.Processes, store.ProcessFilterText, _appFilter, _collapsed);
         }
         else
         {
-            src.ClearParentBy();
+            wanted = ArrangeProcesses(store.Processes, store.ProcessFilterText, _appFilter, _sort);
+            wait = sortNow ? TimeSpan.Zero : ResortWait(now - _resortedAt);
+            if (wait > TimeSpan.Zero) wanted = KeepOrder(_processRows.Select(row => row.Process), wanted);
+            lines = wanted.ConvertAll(TreeLine.Flat);
+        }
+        bool due = wait <= TimeSpan.Zero;
+
+        var focusedRow = FocusedRow(ProcessesTableView);
+        var focusedProcess = (focusedRow?.Content as ProcessTableRow)?.Process;
+        var focusedColumn = HubTable.FocusedColumn(ProcessesTableView);
+        bool moved = false;
+        ChangeRows(() => moved = PlaceRows(lines));
+        _focusIsBehind |= moved;
+        if (_focusIsBehind && focusedRow is not null && (HighlightedProcess ?? focusedProcess) is { } target) FollowFocus(focusedRow, focusedColumn, target);
+        ProcessesEmptyText.Visibility = lines.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        if (wanted is null)
+        {
+            ShowSortArrow(null);
+            return;
+        }
+        if (moved && due) _resortedAt = now;
+
+        // The arrow stays while a re-sort waits. Hiding it for that second would make it blink after a click on a row.
+        ShowSortArrow(_sort);
+        if (due || IsInOrder(wanted, _sort)) return;
+        _resortTimer.Interval = wait;
+        _resortTimer.Start();
+    }
+
+    /// <summary>
+    /// Shows each line at its position. Rows are only added or taken off at the end, so the table sees no move and
+    /// keeps its scroll position. Returns whether a position that was already there now shows another process.
+    /// </summary>
+    private bool PlaceRows(List<TreeLine> lines)
+    {
+        bool moved = false;
+        while (_processRows.Count > lines.Count) _processRows.RemoveAt(_processRows.Count - 1);
+        for (int i = 0; i < lines.Count; i++)
+        {
+            if (i == _processRows.Count)
+            {
+                _processRows.Add(new ProcessTableRow(lines[i], _showsTree));
+                continue;
+            }
+            moved |= !ReferenceEquals(_processRows[i].Process, lines[i].Process);
+            _processRows[i].Show(lines[i], _showsTree);
+        }
+        return moved;
+    }
+
+    private void ShowSortArrow(ProcessSort? shown)
+    {
+        foreach (var (column, view) in _processColumns)
+        {
+            // The header's accessible name ("Sorted descending") comes from this property too.
+            view.SortDirection = shown is not { } sort || sort.Column != column
+                ? null
+                : sort.Descending ? SortDirection.Descending : SortDirection.Ascending;
         }
     }
+
+    private TableViewRow? FocusedRow(TableView table)
+        => XamlRoot is { } root && HubTable.RowAt(FocusManager.GetFocusedElement(root)) is { } row && row.TableView == table
+            ? row
+            : null;
+
+    private bool IsInFront()
+        => App.MainWindowInstance is { } window && GetForegroundWindow() == WindowNative.GetWindowHandle(window);
+
+    private void FollowFocus(TableViewRow from, TableViewColumn? column, LiveProcessRow process)
+    {
+        // Taking focus while another app is in front could pull SysHub over it. A later sample catches up.
+        if (!IsInFront()) return;
+        _focusIsBehind = false;
+
+        int index = IndexInTable(process);
+        if (index >= 0 && ProcessesTableView.ContainerFromIndex(index) is TableViewRow row && row != from)
+        {
+            HubTable.Focus(row, column);
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
 
     private void ProcessFilterBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_syncingControls) return;
         var q = ProcessFilterBox?.Text?.Trim() ?? string.Empty;
         App.MonitorStore.ProcessFilterText = q;
-        ApplyProcessFilter(q);
+        ApplyProcessFilter();
+        RenderSummary();
     }
 
-    private void ApplyProcessFilter(string query)
-    {
-        var src = App.MonitorStore.ProcessTableSource;
-        if (src is null) return;
+    private bool PassesFilter(LiveProcessRow process)
+        => MatchesFilter(process, App.MonitorStore.ProcessFilterText, _appFilter);
 
-        if (string.IsNullOrEmpty(query))
-        {
-            src.ClearFilter();
-        }
-        else
-        {
-            src.Filter(obj =>
-                obj is LiveProcessRow row &&
-                (row.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                 row.Pid.ToString().Contains(query, StringComparison.OrdinalIgnoreCase)));
-        }
-    }
+    private void ApplyProcessFilter() => PlaceProcesses(sortNow: true);
 
     private void ProcessesTableView_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        _selectedProcess = ProcessesTableView.SelectedItem as LiveProcessRow;
-        bool has = _selectedProcess is not null;
-        InspectProcessBtn.IsEnabled = has;
-        SelectedProcLabel.Text = has
-            ? $"{_selectedProcess!.Name} (PID {_selectedProcess.Pid})"
-            : "Select a process";
+        if (_placingRows) return;
+        _selectedProcess = HighlightedProcess;
+
+        // The first click of a double-click selects. Holding the order keeps the second click on the same process.
+        _resortedAt = Environment.TickCount64;
     }
 
-    private async void InspectProcessBtn_Click(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// The row a menu is for, and where in it the pointer is: the row under the pointer, or the highlighted one when
+    /// a key asks for the menu. A key can ask from a heading, which is in no row.
+    /// </summary>
+    private async Task<(TableViewRow? Row, Point? Pointer)> MenuRow(TableView table, int highlighted, ContextRequestedEventArgs args)
     {
-        if (_selectedProcess is null) return;
+        if (args.TryGetPosition(table, out _) || highlighted < 0)
+        {
+            var row = HubTable.RowAt(args.OriginalSource);
+            args.Handled = row is not null;
+            return (row, row is not null && args.TryGetPosition(row, out var pointer) ? pointer : null);
+        }
+        args.Handled = true;
+        var found = await HubTable.BringIntoView(table, highlighted);
+        // The page can close, and the other section can open, while the table scrolls to the row.
+        var section = table == ConnectionsTableView ? MonitorSection.Connections : MonitorSection.Processes;
+        bool isShown = _isActive && found?.XamlRoot is not null && App.MonitorStore.ActiveSection == section;
+        return (isShown ? found : null, null);
+    }
+
+    private async void ProcessesTableView_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
         try
         {
-            await OpenInspectorForProcessAsync(_selectedProcess);
+            var (row, pointer) = await MenuRow(ProcessesTableView, IndexInTable(HighlightedProcess), args);
+            if (row is not { Content: ProcessTableRow { Process: var process } }) return;
+            SelectProcess(process);
+            ShowRowMenu(ProcessRowMenu, process, row, pointer);
         }
         catch (Exception ex)
         {
-            App.LogUiError("LiveMonitorPage.InspectProcessBtn_Click", ex);
-            App.MainWindowInstance?.ShowToast("Failed to open process inspector.", InfoBarSeverity.Warning);
+            App.LogUiError("LiveMonitorPage.ProcessesTableView_ContextRequested", ex);
         }
     }
 
-    private async void RowInspectBtn_Click(object sender, RoutedEventArgs e)
+    private void ShowRowMenu(MenuFlyout menu, object target, TableViewRow row, Point? pointer)
     {
-        if (sender is not FrameworkElement { Tag: LiveProcessRow row }) return;
+        _menuTarget = target;
+        menu.ShowAt(row, new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft, Position = pointer });
+    }
+
+    private async void InspectProcess_Click(object sender, RoutedEventArgs e)
+    {
+        if (_menuTarget is LiveProcessRow process) await InspectAsync(process);
+    }
+
+    private static async Task TryInspectAsync(string name, Func<Task> inspect)
+    {
         try
         {
-            _selectedProcess = row;
-            InspectProcessBtn.IsEnabled = true;
-            SelectedProcLabel.Text = $"{row.Name} (PID {row.Pid})";
-            await OpenInspectorForProcessAsync(row);
+            await inspect();
         }
         catch (Exception ex)
         {
-            App.LogUiError("LiveMonitorPage.RowInspectBtn_Click", ex);
-            App.MainWindowInstance?.ShowToast("Failed to open process inspector.", InfoBarSeverity.Warning);
+            App.LogUiError("LiveMonitorPage.TryInspectAsync", ex);
+            App.MainWindowInstance?.ShowToast($"SysHub could not inspect {name}.", InfoBarSeverity.Error, "Inspector did not open");
         }
     }
 
-    private async void ProcessesTableView_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    private Task InspectAsync(LiveProcessRow process) => TryInspectAsync(process.Name, () =>
+    {
+        // By row, not by PID: Windows can give the PID of a process that just exited to another one.
+        ShowProcess(process);
+        return InspectInPlaceAsync(process, process, process.Pid, process.Name);
+    });
+
+    private Task InspectAsync(LiveConnectionRow connection) => CanInspect(connection)
+        ? TryInspectAsync(connection.ProcessName, () => InspectInPlaceAsync(
+            connection,
+            FindOwner(connection, App.MonitorStore.Processes),
+            connection.Pid,
+            connection.ProcessName))
+        : Task.CompletedTask;
+
+    private void CopyName_Click(object sender, RoutedEventArgs e)
+    {
+        if (_menuTarget is LiveProcessRow process) CopyToClipboard(process.Name);
+    }
+
+    private void CopyPid_Click(object sender, RoutedEventArgs e)
+    {
+        if (_menuTarget is LiveProcessRow process) CopyToClipboard(process.Pid.ToString());
+    }
+
+    private static void CopyToClipboard(string text)
     {
         try
         {
-            var source = e.OriginalSource as DependencyObject;
-            var tableRow = FindAncestorTableViewRow(source);
-            if (tableRow is null || IsInsideButton(source)) return;
+            var package = new DataPackage();
+            package.SetText(text);
+            Clipboard.SetContent(package);
+            App.MainWindowInstance?.ShowToast(text, InfoBarSeverity.Informational, "Copied");
+        }
+        catch (Exception ex)
+        {
+            App.LogUiError("LiveMonitorPage.CopyToClipboard", ex);
+            App.MainWindowInstance?.ShowToast("SysHub could not copy the text. Try again.", InfoBarSeverity.Error, "Copy failed");
+        }
+    }
 
-            if ((tableRow.DataContext as LiveProcessRow ?? ProcessesTableView.SelectedItem as LiveProcessRow) is LiveProcessRow row)
-            {
+    // The table would take Enter as a move to the next row, so the page sees keys before it does.
+    private async void ProcessesTableView_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (HubTable.HandleHeadingKey(ProcessesTableView, e) || HubTable.RowAt(e.OriginalSource)?.Content is not ProcessTableRow focused) return;
+
+        int highlighted = IndexInTable(HighlightedProcess);
+        var row = highlighted >= 0 ? _processRows[highlighted] : focused;
+        switch (e.Key)
+        {
+            case VirtualKey.Enter when !e.KeyStatus.WasKeyDown:
                 e.Handled = true;
-                await OpenInspectorForProcessAsync(row);
-            }
-        }
-        catch (Exception ex)
-        {
-            App.LogUiError("LiveMonitorPage.ProcessesTableView_DoubleTapped", ex);
-        }
-    }
 
-    private async void ProcessesTableView_KeyDown(object sender, KeyRoutedEventArgs e)
-    {
-        if (e.Key != VirtualKey.Enter) return;
-        try
-        {
-            var source = e.OriginalSource as DependencyObject;
-            var tableRow = FindAncestorTableViewRow(source);
-            if (tableRow is null || IsInsideButton(source)) return;
-
-            if ((tableRow.DataContext as LiveProcessRow ?? ProcessesTableView.SelectedItem as LiveProcessRow) is LiveProcessRow row)
-            {
+                // The focus stays with a position when its process exits, so a row that is not highlighted is only highlighted.
+                if (HighlightedProcess is { } process) await InspectAsync(process);
+                else SelectProcess(focused.Process);
+                break;
+            case VirtualKey.Right or VirtualKey.Left when _showsTree && row.HasChildren && row.IsExpanded != (e.Key == VirtualKey.Right)
+                && (HubTable.FocusedColumn(ProcessesTableView) ?? NameColumn) == NameColumn:
                 e.Handled = true;
-                await OpenInspectorForProcessAsync(row);
-            }
+                Expand(row, e.Key == VirtualKey.Right);
+                break;
         }
-        catch (Exception ex)
-        {
-            App.LogUiError("LiveMonitorPage.ProcessesTableView_KeyDown", ex);
-        }
-    }
-
-    private static TableViewRow? FindAncestorTableViewRow(DependencyObject? source)
-    {
-        var cur = source;
-        while (cur is not null)
-        {
-            if (cur is TableViewRow row) return row;
-            if (cur is TableViewColumnHeader || cur is TableViewGroupHeader || cur is TableView) return null;
-            cur = VisualTreeHelper.GetParent(cur);
-        }
-        return null;
-    }
-
-    private static bool IsInsideButton(DependencyObject? source)
-    {
-        var cur = source;
-        while (cur is not null)
-        {
-            if (cur is ButtonBase) return true;
-            cur = VisualTreeHelper.GetParent(cur);
-        }
-        return false;
     }
 
     private void GroupStateToggle_Click(object sender, RoutedEventArgs e)
@@ -1400,18 +1142,22 @@ public sealed partial class LiveMonitorPage : Page
 
     private void ApplyConnectionGrouping(bool groupByState)
     {
-        var src = App.MonitorStore.ConnectionsTableSource;
-        if (src is null) return;
-
+        var groups = ConnectionsTableView.GroupDescriptions;
+        if (groupByState == groups.Count > 0) return;
         if (groupByState)
         {
-            src.GroupBy(item => ((LiveConnectionRow)item).State);
-            ConnectionsTableView.ExpandAllGroups();
+            groups.Add(new GroupDescription(nameof(LiveConnectionRow.State)));
         }
         else
         {
-            src.ClearGroupBy();
+            groups.Clear();
         }
+    }
+
+    private void FocusFilterBox_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        var box = App.MonitorStore.ActiveSection == MonitorSection.Connections ? ConnectionFilterBox : ProcessFilterBox;
+        args.Handled = box.Focus(FocusState.Keyboard);
     }
 
     private void ConnectionFilterBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -1424,16 +1170,13 @@ public sealed partial class LiveMonitorPage : Page
 
     private void ApplyConnectionFilter(string query)
     {
-        var src = App.MonitorStore.ConnectionsTableSource;
-        if (src is null) return;
-
         if (string.IsNullOrEmpty(query))
         {
-            src.ClearFilter();
+            HubTable.Filter(ConnectionsTableView, null);
         }
         else
         {
-            src.Filter(obj =>
+            HubTable.Filter(ConnectionsTableView, obj =>
                 obj is LiveConnectionRow row &&
                 (row.ProcessName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                  row.Pid.ToString().Contains(query, StringComparison.OrdinalIgnoreCase) ||
@@ -1446,54 +1189,128 @@ public sealed partial class LiveMonitorPage : Page
 
     private void ConnectionsTableView_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        _selectedConnection = ConnectionsTableView.SelectedItem as LiveConnectionRow;
-        bool has = _selectedConnection is not null && _selectedConnection.Pid > 0;
-        ConnInspectBtn.IsEnabled = has;
-        ConnHandlesBtn.IsEnabled = has;
-        ConnPsListBtn.IsEnabled = has;
-        SelectedConnLabel.Text = has
-            ? $"{_selectedConnection!.ProcessName} (PID {_selectedConnection.Pid})"
-            : "Select an endpoint";
+        if (HighlightedConnection is { } connection || IsControlDown())
+        {
+            SelectConnection(HighlightedConnection);
+            return;
+        }
+
+        // Ctrl+click is the only way to clear the highlight. Otherwise the table dropped it: grouped, it rebuilds
+        // all its rows on any change, and a filter can hide the row. The connection stays selected while it is listed.
+        QueueConnectionRestore();
     }
 
-    private async void ConnInspect_Click(object sender, RoutedEventArgs e)
+    private static bool IsControlDown()
+        => InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
+
+    private void Connections_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (_selectedConnection is null || _selectedConnection.Pid <= 0) return;
+        if (!_isActive || !ConnectionsTableView.IsGrouped || FocusedRow(ConnectionsTableView) is null) return;
+
+        // The rows are about to be rebuilt, and the focused one goes with them.
+        _connectionFocusDropped = true;
+        _connectionFocusColumn = HubTable.FocusedColumn(ConnectionsTableView);
+        QueueConnectionRestore();
+    }
+
+    private void QueueConnectionRestore()
+    {
+        if (_connectionRestoreQueued) return;
+        _connectionRestoreQueued = true;
+        DispatcherQueue.TryEnqueue(RestoreConnection);
+    }
+
+    private void RestoreConnection()
+    {
+        _connectionRestoreQueued = false;
+        bool refocus = _connectionFocusDropped;
+        _connectionFocusDropped = false;
+
+        int index = IndexInView(ConnectionsTableView, _selectedConnection);
+        if (index < 0)
+        {
+            SelectConnection(HighlightedConnection);
+            return;
+        }
+        if (ConnectionsTableView.SelectedIndex != index) HubTable.Select(ConnectionsTableView, index);
+
+        if (refocus && IsInFront() && FocusedRow(ConnectionsTableView) is null
+            && ConnectionsTableView.ContainerFromIndex(index) is TableViewRow row)
+        {
+            HubTable.Focus(row, _connectionFocusColumn);
+        }
+    }
+
+    private void SelectConnection(LiveConnectionRow? connection)
+    {
+        _selectedConnection = connection;
+        SelectedConnLabel.Text = DescribeSelection(connection);
+        ConnInspectBtn.IsEnabled = connection is not null && CanInspect(connection);
+    }
+
+    private async void ConnectionsTableView_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
         try
         {
-            int pid = _selectedConnection.Pid;
-            string name = _selectedConnection.ProcessName;
-
-            await SwitchToSectionAsync("processes", enableTree: App.MonitorStore.ProcessTreeEnabled);
-            if (!_isActive) return;
-            var live = App.MonitorStore.Processes.FirstOrDefault(p => p.Pid == pid);
-            if (live is not null)
-            {
-                _selectedProcess = live;
-                InspectProcessBtn.IsEnabled = true;
-                SelectedProcLabel.Text = $"{live.Name} (PID {live.Pid})";
-                await OpenInspectorForProcessAsync(live);
-            }
-            else
-            {
-                await OpenInspectorForPidAsync(pid, 0, name);
-            }
+            var (row, pointer) = await MenuRow(ConnectionsTableView, IndexInView(ConnectionsTableView, HighlightedConnection), args);
+            if (row is not { Content: LiveConnectionRow connection }) return;
+            SelectRow(row, connection);
+            InspectConnectionItem.IsEnabled = CanInspect(connection);
+            ShowRowMenu(ConnectionRowMenu, connection, row, pointer);
         }
         catch (Exception ex)
         {
-            App.LogUiError("LiveMonitorPage.ConnInspect_Click", ex);
-            App.MainWindowInstance?.ShowToast("Failed to open process inspector.", InfoBarSeverity.Warning);
+            App.LogUiError("LiveMonitorPage.ConnectionsTableView_ContextRequested", ex);
         }
+    }
+
+    private void SelectRow(TableViewRow row, LiveConnectionRow connection)
+    {
+        SelectConnection(connection);
+        HubTable.Select(ConnectionsTableView, ConnectionsTableView.IndexFromContainer(row));
+    }
+
+    private async void ConnectionsTableView_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (HubTable.HandleHeadingKey(ConnectionsTableView, e)
+            || e.Key != VirtualKey.Enter || e.KeyStatus.WasKeyDown
+            || HubTable.RowAt(e.OriginalSource) is not { Content: LiveConnectionRow focused } row) return;
+        e.Handled = true;
+        if (HighlightedConnection is { } connection) await InspectAsync(connection);
+        else SelectRow(row, focused);
+    }
+
+    private async void InspectSelectedConnection_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedConnection is { } connection) await InspectAsync(connection);
+    }
+
+    private async void InspectConnection_Click(object sender, RoutedEventArgs e)
+    {
+        if (_menuTarget is LiveConnectionRow connection) await InspectAsync(connection);
+    }
+
+    private void CopyRemoteAddress_Click(object sender, RoutedEventArgs e)
+    {
+        if (_menuTarget is LiveConnectionRow connection) CopyToClipboard(connection.RemoteAddress);
+    }
+
+    private void CopyConnectionPid_Click(object sender, RoutedEventArgs e)
+    {
+        if (_menuTarget is LiveConnectionRow connection) CopyToClipboard(connection.Pid.ToString());
     }
 
     private async void PauseToggleButton_Click(object sender, RoutedEventArgs e)
     {
+        bool pause = !App.MonitorStore.IsPaused;
+        string failedTitle = pause ? "Monitoring not paused" : "Monitoring not resumed";
+        string failed = $"SysHub could not {(pause ? "pause" : "resume")} monitoring. Try again.";
         try
         {
-            bool ok = await App.MonitorStore.SetPausedAsync(!App.MonitorStore.IsPaused);
+            bool ok = await App.MonitorStore.SetPausedAsync(pause);
             if (!ok)
             {
-                App.MainWindowInstance?.ShowToast("Could not update monitor pause state in SysHub Runner.", InfoBarSeverity.Warning);
+                App.MainWindowInstance?.ShowToast(failed, InfoBarSeverity.Error, failedTitle);
             }
             SyncPauseButtonUi();
             RenderFromStore();
@@ -1501,142 +1318,188 @@ public sealed partial class LiveMonitorPage : Page
         catch (Exception ex)
         {
             App.LogUiError("LiveMonitorPage.PauseToggleButton_Click", ex);
-            App.MainWindowInstance?.ShowToast("Could not update monitor pause state.", InfoBarSeverity.Warning);
+            App.MainWindowInstance?.ShowToast(failed, InfoBarSeverity.Error, failedTitle);
         }
     }
 
     private async void RefreshNow_Click(object sender, RoutedEventArgs e)
     {
+        // The sample the user asked for goes into order as soon as it arrives.
+        _resortedAt = 0;
         try
         {
             bool ok = await App.MonitorStore.RefreshOnceAsync();
             if (!ok)
             {
-                App.MainWindowInstance?.ShowToast("Could not trigger monitor refresh.", InfoBarSeverity.Warning);
+                App.MainWindowInstance?.ShowToast("SysHub could not refresh Live Monitor. Try again.", InfoBarSeverity.Error, "Refresh failed");
             }
         }
         catch (Exception ex)
         {
             App.LogUiError("LiveMonitorPage.RefreshNow_Click", ex);
-            App.MainWindowInstance?.ShowToast("Could not trigger monitor refresh.", InfoBarSeverity.Warning);
+            App.MainWindowInstance?.ShowToast("SysHub could not refresh Live Monitor. Try again.", InfoBarSeverity.Error, "Refresh failed");
         }
     }
 
     private async void LaunchGuiToolButton_Click(object sender, RoutedEventArgs e)
     {
+        bool isConnections = App.MonitorStore.ActiveSection == MonitorSection.Connections;
+        string toolId = isConnections ? "Tcpview" : "procexp";
+        string displayName = isConnections ? "TCPView" : "Process Explorer";
+        string failedTitle = $"{displayName} did not start";
         try
         {
-            bool isConnections = App.MonitorStore.ActiveSection == MonitorSection.Connections;
-            string toolId = isConnections ? "Tcpview" : "procexp";
-            string displayName = isConnections ? "TCPView" : "Process Explorer";
             var tool = App.Discovery.FindTool(toolId);
             if (tool is null)
             {
                 SyncGuiLaunchButtonUi();
                 App.MainWindowInstance?.ShowToast(
-                    $"{displayName} is not installed in the active Sysinternals directory.",
+                    $"{displayName} is not in the Sysinternals folder that SysHub uses.",
                     InfoBarSeverity.Warning,
                     "Tool unavailable");
                 return;
             }
 
             var res = await App.Launcher.LaunchToolAsync(tool);
-            if (!res.Success) App.MainWindowInstance?.ShowToast(res.Message, InfoBarSeverity.Warning);
+            if (res.Success) return;
+            bool userDeclined = res.ErrorCode == "uac_cancelled";
+            App.MainWindowInstance?.ShowToast(res.Message, userDeclined ? InfoBarSeverity.Warning : InfoBarSeverity.Error, failedTitle);
         }
         catch (Exception ex)
         {
             App.LogUiError("LiveMonitorPage.LaunchGuiToolButton_Click", ex);
-            App.MainWindowInstance?.ShowToast("Failed to launch Sysinternals utility.", InfoBarSeverity.Warning);
+            App.MainWindowInstance?.ShowToast("Something went wrong while SysHub started the tool.", InfoBarSeverity.Error, failedTitle);
         }
     }
+}
 
-    private void ConnHandles_Click(object sender, RoutedEventArgs e)
+public sealed partial class ProcessTableRow : INotifyPropertyChanged
+{
+    private const double IndentPerLevel = 16;
+
+    private const double ChevronWidth = 22;
+
+    private static readonly PropertyChangedEventArgs s_processChanged = new(nameof(Process));
+    private static readonly PropertyChangedEventArgs s_indentChanged = new(nameof(Indent));
+    private static readonly PropertyChangedEventArgs s_visibilityChanged = new(nameof(ExpanderVisibility));
+    private static readonly PropertyChangedEventArgs s_glyphChanged = new(nameof(ExpanderGlyph));
+    private static readonly PropertyChangedEventArgs s_nameChanged = new(nameof(ExpanderName));
+
+    private TreeLine _line;
+    private bool _inTree;
+
+    internal ProcessTableRow(TreeLine line, bool inTree)
     {
-        if (_selectedConnection is null || _selectedConnection.Pid <= 0) return;
-        NavigateToHandle(_selectedConnection.Pid);
+        _line = line;
+        _inTree = inTree;
     }
 
-    private void ConnPsList_Click(object sender, RoutedEventArgs e)
+    public LiveProcessRow Process => _line.Process;
+    public Thickness Indent => new(_line.Depth * IndentPerLevel + (_inTree && !_line.HasChildren ? ChevronWidth : 0), 0, 0, 0);
+    public Visibility ExpanderVisibility => _line.HasChildren ? Visibility.Visible : Visibility.Collapsed;
+    public string ExpanderGlyph => _line.IsExpanded ? "\uE70D" : "\uE76C";
+    public string ExpanderName => $"{(_line.IsExpanded ? "Collapse" : "Expand")} {_line.Process.Name}";
+
+    internal bool HasChildren => _line.HasChildren;
+    internal bool IsExpanded => _line.IsExpanded;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void Show(TreeLine line, bool inTree)
     {
-        if (_selectedConnection is null || _selectedConnection.Pid <= 0) return;
-        NavigateToPsList(_selectedConnection.Pid);
+        var was = _line;
+        bool wasInTree = _inTree;
+        _line = line;
+        _inTree = inTree;
+
+        bool otherProcess = !ReferenceEquals(was.Process, line.Process);
+        if (otherProcess) Raise(s_processChanged);
+        if (was.Depth != line.Depth || was.HasChildren != line.HasChildren || wasInTree != inTree) Raise(s_indentChanged);
+        if (was.HasChildren != line.HasChildren) Raise(s_visibilityChanged);
+        if (was.IsExpanded != line.IsExpanded) Raise(s_glyphChanged);
+        if (otherProcess || was.IsExpanded != line.IsExpanded) Raise(s_nameChanged);
     }
 
-    private static void NavigateToHandle(int pid)
+    private void Raise(PropertyChangedEventArgs args) => PropertyChanged?.Invoke(this, args);
+}
+
+/// <summary>One bar of the top apps chart. It is updated in place so a focused bar keeps the focus.</summary>
+public sealed partial class TopAppBar : INotifyPropertyChanged
+{
+    private static readonly PropertyChangedEventArgs s_everythingChanged = new(string.Empty);
+
+    public string App { get; private set; } = string.Empty;
+    public string Label { get; private set; } = string.Empty;
+    public string Value { get; private set; } = string.Empty;
+    public string Description { get; private set; } = string.Empty;
+    public GridLength FilledWidth { get; private set; }
+    public GridLength EmptyWidth { get; private set; }
+    public double FillOpacity { get; private set; }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void Show(AppMemory app, ChartAxis axis, bool dimmed)
     {
-        var tool = App.Discovery.FindTool("handle");
-        if (tool is null)
+        double share = axis.Share(app.PrivateMb);
+        App = app.Name;
+        Label = app.Label;
+        Value = axis.FormatValue(app.PrivateMb);
+        Description = $"{app.Name}, {FormatProcessCount(app.Instances)}, {Value} private memory";
+        FilledWidth = new GridLength(share, GridUnitType.Star);
+        EmptyWidth = new GridLength(1 - share, GridUnitType.Star);
+        FillOpacity = dimmed ? 0.35 : 1;
+        PropertyChanged?.Invoke(this, s_everythingChanged);
+    }
+}
+
+/// <summary>Drag handle on the inspector's left edge. Its value is the inspector's width.</summary>
+public sealed partial class InspectorSplitter : RangeBase
+{
+    private double _pressedX;
+    private double _pressedValue;
+
+    public InspectorSplitter()
+    {
+        ProtectedCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeWestEast);
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new RangeBaseAutomationPeer(this);
+
+    protected override void OnPointerPressed(PointerRoutedEventArgs e)
+    {
+        if (!CapturePointer(e.Pointer)) return;
+        _pressedX = e.GetCurrentPoint(null).Position.X;
+        _pressedValue = Value;
+        e.Handled = true;
+    }
+
+    protected override void OnPointerMoved(PointerRoutedEventArgs e)
+    {
+        if (PointerCaptures is not { Count: > 0 }) return;
+        Value = _pressedValue + _pressedX - e.GetCurrentPoint(null).Position.X;
+        e.Handled = true;
+    }
+
+    protected override void OnPointerReleased(PointerRoutedEventArgs e) => ReleasePointerCapture(e.Pointer);
+
+    protected override void OnPointerEntered(PointerRoutedEventArgs e)
+        => VisualStateManager.GoToState(this, "PointerOver", useTransitions: false);
+
+    protected override void OnPointerExited(PointerRoutedEventArgs e)
+        => VisualStateManager.GoToState(this, "Normal", useTransitions: false);
+
+    protected override void OnKeyDown(KeyRoutedEventArgs e)
+    {
+        double? next = e.Key switch
         {
-            App.MainWindowInstance?.ShowToast(
-                "Handle (handle.exe) is not installed in the active Sysinternals directory.",
-                InfoBarSeverity.Warning,
-                "Tool unavailable");
-            return;
-        }
-        App.MainWindowInstance?.NavigateToTool(tool, autoRunArguments: $"-p {pid} -nobanner");
-    }
-
-    private static void NavigateToPsList(int pid)
-    {
-        var tool = App.Discovery.FindTool("pslist");
-        if (tool is null)
-        {
-            App.MainWindowInstance?.ShowToast(
-                "PsList (pslist.exe) is not installed in the active Sysinternals directory.",
-                InfoBarSeverity.Warning,
-                "Tool unavailable");
-            return;
-        }
-        App.MainWindowInstance?.NavigateToTool(tool, autoRunArguments: $"-nobanner -t {pid}");
-    }
-
-    private async void OpenZoomIt_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var tool = App.Discovery.FindTool("ZoomIt");
-            if (tool is null)
-            {
-                App.MainWindowInstance?.ShowToast(
-                    "ZoomIt is not installed in the active Sysinternals directory.",
-                    InfoBarSeverity.Warning,
-                    "Tool unavailable");
-                return;
-            }
-
-            var res = await App.Launcher.LaunchToolAsync(tool);
-            if (!res.Success) App.MainWindowInstance?.ShowToast(res.Message, InfoBarSeverity.Warning);
-        }
-        catch (Exception ex)
-        {
-            App.LogUiError("LiveMonitorPage.OpenZoomIt_Click", ex);
-            App.MainWindowInstance?.ShowToast("Failed to launch ZoomIt.", InfoBarSeverity.Warning);
-        }
-    }
-
-    private void ClearInk_Click(object sender, RoutedEventArgs e)
-    {
-        if (!_scratchpadInitialized || ScratchpadInkCanvas is null) return;
-        try
-        {
-            ScratchpadInkCanvas.InkPresenter.StrokeContainer.Clear();
-            _scratchpadRestored = true;
-            App.MonitorStore.ScratchpadInkBytes = null;
-            App.MonitorStore.ScratchpadInkTheme = null;
-        }
-        catch (Exception ex)
-        {
-            App.LogUiError("LiveMonitorPage.ClearInk", ex);
-        }
-    }
-
-    private static double NiceAxisStep(double maxValue, int targetTicks)
-    {
-        if (maxValue <= 0) return 250;
-        double raw = maxValue / Math.Max(1, targetTicks);
-        double mag = Math.Pow(10, Math.Floor(Math.Log10(raw)));
-        double norm = raw / mag;
-        double nice = norm <= 1.25 ? 1 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
-        return nice * mag;
+            VirtualKey.Left => Value + SmallChange,
+            VirtualKey.Right => Value - SmallChange,
+            VirtualKey.Home => Minimum,
+            VirtualKey.End => Maximum,
+            _ => null
+        };
+        if (next is not double value) return;
+        Value = value;
+        e.Handled = true;
     }
 }

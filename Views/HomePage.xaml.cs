@@ -1,207 +1,103 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
+using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
-using CommunityToolkit.WinUI.Lottie;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 using SysinternalsHub.Models;
 using SysinternalsHub.Services;
-using Windows.Storage;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.UI.ViewManagement;
 
 namespace SysinternalsHub.Views;
 
-public sealed class QuickCliShortcutItem
+public sealed record QuickCommand(ToolInfo Tool, string Label, string RawArguments, string CommandLine, string ClipboardText)
 {
-    public required ToolInfo Tool { get; init; }
-    public required string Label { get; init; }
-    public required string CommandKeycap { get; init; }
-    public required string Args { get; init; }
+    public string RunName => $"Run: {Label}";
+    public string CopyName => $"Copy command: {Label}";
 }
 
 public sealed partial class HomePage : Page
 {
-    private readonly record struct QuickCliShortcutDef(string ToolId, string Label, string CommandKeycap, string Args);
+    private readonly record struct QuickCommandDef(string ToolId, string Label, string Arguments);
 
-    private static readonly QuickCliShortcutDef[] FeaturedCliShortcuts =
+    private sealed record MissingSuiteContent(string Status, string Title, string Description);
+
+    private static readonly QuickCommandDef[] FeaturedCommands =
     {
-        new("Clockres", "Check system timer resolution", "clockres -nobanner", "-nobanner"),
-        new("Coreinfo", "Inspect CPU features & virtualization", "coreinfo -f", "-f -nobanner"),
-        new("pslist", "Display running process tree", "pslist -t", "-t"),
-        new("tcpvcon", "List active TCP/UDP endpoints", "tcpvcon -a -n", "-a -n"),
-        new("sigcheck", "Verify notepad.exe signature", "sigcheck -a -h notepad", "-a -h -nobanner %SystemRoot%\\System32\\notepad.exe"),
-        new("PsInfo", "Summarize OS, uptime & hardware", "psinfo", "-nobanner"),
+        new("Clockres", "Check system timer resolution", "-nobanner"),
+        new("Coreinfo", "Inspect CPU features and virtualization", "-f -nobanner"),
+        new("pslist", "Display running process tree", "-t"),
+        new("tcpvcon", "List active TCP and UDP connections", "-a -n"),
+        new("sigcheck", "Verify notepad.exe signature", "-a -h -nobanner %SystemRoot%\\System32\\notepad.exe"),
+        new("PsInfo", "Summarize OS, uptime, and hardware", "-nobanner"),
     };
 
-    private static bool s_heroIntroPlayed;
+    private static readonly Dictionary<MissingSuiteReason, MissingSuiteContent> s_missingSuite = new()
+    {
+        [MissingSuiteReason.NotInstalled] = new(
+            "Not installed",
+            "Install the Sysinternals Suite",
+            "SysHub does not include the Microsoft tools. Install the official suite and SysHub finds them automatically."),
+        [MissingSuiteReason.NotFoundWhileElevated] = new(
+            "No tools found",
+            "SysHub found no tools while running as administrator",
+            "In that mode it skips some folders, such as those in your user account. Start SysHub without administrator rights to search them too, or install the suite from Microsoft Store."),
+        [MissingSuiteReason.CustomFolderHasNoTools] = new(
+            "No tools found",
+            "No Sysinternals tools in your custom folder",
+            "SysHub looks only in this folder. Choose another one in Settings, or clear it so SysHub can look for the tools itself."),
+        [MissingSuiteReason.CustomFolderIgnoredWhileElevated] = new(
+            "No tools found",
+            "SysHub can't use your custom folder while it runs as administrator",
+            "Start SysHub without administrator rights to use the tools in this folder."),
+    };
 
+    private static readonly UISettings s_uiSettings = new();
+
+    private readonly ObservableCollection<ToolInfo> _quickAccessTools = new();
     private string? _lastDashboardFingerprint;
-    private bool _isLoaded;
-    private bool _lottieReady;
-    private bool _lottiePlaying;
-    private bool? _heroStacked;
 
     public HomePage()
     {
         InitializeComponent();
-        Loaded += HomePage_Loaded;
-        Unloaded += HomePage_Unloaded;
+        QuickAccessRepeater.ItemsSource = _quickAccessTools;
+        Loaded += (_, _) => CompositionHelper.PlayEntranceAnimation(DashboardPanel, delayMs: 0, offsetY: 18f);
     }
 
-    private async void HomePage_Loaded(object sender, RoutedEventArgs e)
+    protected override void OnNavigatedTo(NavigationEventArgs e)
     {
-        try
-        {
-            _isLoaded = true;
-
-            CompositionHelper.AttachSpringHover(WelcomeHeroCard, 1.02f, -2f);
-            CompositionHelper.AttachSpringHover(StatsHeroCard, 1.02f, -2f);
-            CompositionHelper.AttachSpringHover(StatusHeroCard, 1.02f, -2f);
-            CompositionHelper.PlayEntranceAnimation(HeroStripGrid, delayMs: 0, offsetY: 14f);
-            CompositionHelper.PlayEntranceAnimation(DashboardGrid, delayMs: 70, offsetY: 18f);
-
-            App.Discovery.Changed -= Discovery_Changed;
-            App.Discovery.Changed += Discovery_Changed;
-            App.Settings.SettingsChanged -= Settings_Changed;
-            App.Settings.SettingsChanged += Settings_Changed;
-            App.Launcher.AcquireLogChanged -= Launcher_AcquireLogChanged;
-            App.Launcher.AcquireLogChanged += Launcher_AcquireLogChanged;
-            App.Launcher.AcquireStateChanged -= Launcher_AcquireStateChanged;
-            App.Launcher.AcquireStateChanged += Launcher_AcquireStateChanged;
-
-            SyncAcquireUi();
-            await LoadHeroLottieAsync();
-        }
-        catch (Exception ex)
-        {
-            App.LogUiError("HomePage.HomePage_Loaded", ex);
-        }
+        base.OnNavigatedTo(e);
+        App.Discovery.Changed += Discovery_Changed;
+        App.Discovery.IsRescanningChanged += Discovery_IsRescanningChanged;
+        App.Settings.SettingsChanged += Settings_Changed;
+        App.Launcher.AcquireLogChanged += Launcher_AcquireLogChanged;
+        App.Launcher.AcquireStateChanged += Launcher_AcquireStateChanged;
+        BindDashboard(force: true);
+        SyncAcquireUi();
+        SyncRescanUi();
     }
 
-    private void HomePage_Unloaded(object sender, RoutedEventArgs e)
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
-        _isLoaded = false;
-        _lottieReady = false;
-        _lottiePlaying = false;
-
-        HeroLottiePlayer.Stop();
-        HeroLottiePlayer.Source = null;
-
         App.Discovery.Changed -= Discovery_Changed;
+        App.Discovery.IsRescanningChanged -= Discovery_IsRescanningChanged;
         App.Settings.SettingsChanged -= Settings_Changed;
         App.Launcher.AcquireLogChanged -= Launcher_AcquireLogChanged;
         App.Launcher.AcquireStateChanged -= Launcher_AcquireStateChanged;
-    }
-
-    private async Task LoadHeroLottieAsync()
-    {
-        try
-        {
-            var jsonPath = Path.Combine(AppContext.BaseDirectory, "Assets", "Animations", "sysinternals-pulse.json");
-            if (!File.Exists(jsonPath)) return;
-
-            var file = await StorageFile.GetFileFromPathAsync(jsonPath);
-            var source = new LottieVisualSource();
-            await source.SetSourceAsync(file);
-
-            if (!_isLoaded) return;
-
-            HeroLottiePlayer.Source = source;
-            HeroLottiePlayer.PlaybackRate = 2.0;
-            _lottieReady = true;
-
-            if (!s_heroIntroPlayed && new UISettings().AnimationsEnabled)
-            {
-                s_heroIntroPlayed = true;
-                await PlayHeroLottieOnceAsync();
-            }
-            else
-            {
-                HeroLottiePlayer.Stop();
-                HeroLottiePlayer.SetProgress(0.12);
-            }
-        }
-        catch (Exception ex)
-        {
-            App.LogUiError($"HomePage.LoadHeroLottieAsync failed: {ex}");
-        }
-    }
-
-    private async Task PlayHeroLottieOnceAsync()
-    {
-        if (!_isLoaded || !_lottieReady || _lottiePlaying) return;
-        if (!new UISettings().AnimationsEnabled) return;
-
-        _lottiePlaying = true;
-        try
-        {
-            await HeroLottiePlayer.PlayAsync(0, 0.5, looped: false);
-        }
-        catch (Exception ex)
-        {
-            App.LogUiError($"HomePage.PlayHeroLottieOnceAsync failed: {ex}");
-        }
-        finally
-        {
-            _lottiePlaying = false;
-            if (_isLoaded)
-            {
-                HeroLottiePlayer.Stop();
-                HeroLottiePlayer.SetProgress(0.12);
-            }
-        }
-    }
-
-    private void WelcomeHeroCard_PointerEntered(object sender, PointerRoutedEventArgs e)
-    {
-        _ = PlayHeroLottieOnceAsync();
-    }
-
-    private void HeroStripGrid_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (e.NewSize.Width <= 0) return;
-        bool stackVertically = e.NewSize.Width < 760;
-        if (_heroStacked == stackVertically) return;
-        _heroStacked = stackVertically;
-
-        if (stackVertically)
-        {
-            HeroCol0.Width = new GridLength(1, GridUnitType.Star);
-            HeroCol1.Width = new GridLength(0);
-            HeroCol2.Width = new GridLength(0);
-            HeroStripGrid.ColumnSpacing = 0;
-            HeroStripGrid.RowSpacing = 10;
-
-            Grid.SetRow(WelcomeHeroCard, 0);
-            Grid.SetColumn(WelcomeHeroCard, 0);
-            Grid.SetRow(StatsHeroCard, 1);
-            Grid.SetColumn(StatsHeroCard, 0);
-            Grid.SetRow(StatusHeroCard, 2);
-            Grid.SetColumn(StatusHeroCard, 0);
-        }
-        else
-        {
-            HeroCol0.Width = new GridLength(1.2, GridUnitType.Star);
-            HeroCol1.Width = new GridLength(1, GridUnitType.Star);
-            HeroCol2.Width = new GridLength(1, GridUnitType.Star);
-            HeroStripGrid.ColumnSpacing = 14;
-            HeroStripGrid.RowSpacing = 0;
-
-            Grid.SetRow(WelcomeHeroCard, 0);
-            Grid.SetColumn(WelcomeHeroCard, 0);
-            Grid.SetRow(StatsHeroCard, 0);
-            Grid.SetColumn(StatsHeroCard, 1);
-            Grid.SetRow(StatusHeroCard, 0);
-            Grid.SetColumn(StatusHeroCard, 2);
-        }
+        base.OnNavigatedFrom(e);
     }
 
     private void Discovery_Changed(object? sender, EventArgs e)
         => DispatcherQueue.TryEnqueue(() => BindDashboard(force: false));
+
+    private void Discovery_IsRescanningChanged(object? sender, EventArgs e)
+        => DispatcherQueue.TryEnqueue(SyncRescanUi);
 
     private void Settings_Changed(object? sender, EventArgs e)
         => DispatcherQueue.TryEnqueue(() => BindDashboard(force: false));
@@ -211,13 +107,6 @@ public sealed partial class HomePage : Page
 
     private void Launcher_AcquireStateChanged(bool active)
         => DispatcherQueue.TryEnqueue(SyncAcquireUi);
-
-    protected override void OnNavigatedTo(NavigationEventArgs e)
-    {
-        base.OnNavigatedTo(e);
-        BindDashboard(force: true);
-        SyncAcquireUi();
-    }
 
     private void BindDashboard(bool force)
     {
@@ -229,13 +118,14 @@ public sealed partial class HomePage : Page
         string fingerprint = string.Join(
             "|",
             info.IsFound,
-            info.IsStorePackage,
+            info.IsRunningElevated,
             info.Version,
             info.SignatureStatus,
+            info.ToolsDirectory,
             info.TotalToolsCount,
-            info.GuiToolsCount,
-            info.CliToolsCount,
             settings.CustomToolsDirectory,
+            settings.AutoAcceptEula,
+            string.Join(",", App.Discovery.Tools.Where(tool => tool.IsInstalled).Select(tool => tool.FullExecutablePath)),
             string.Join(",", pinnedIds),
             string.Join(",", recentIds));
 
@@ -245,64 +135,188 @@ public sealed partial class HomePage : Page
         }
         _lastDashboardFingerprint = fingerprint;
 
-        bool hasCustomDirActive = !info.IsRunningElevated && !string.IsNullOrWhiteSpace(settings.CustomToolsDirectory);
+        BindInstallState(info, settings);
+        BindWelcome(info.IsFound);
+        BindQuickAccess(pinnedIds);
+        BindQuickCommands(settings.AutoAcceptEula, info.IsStorePackage);
+        BindRecentTools(recentIds);
+    }
 
-        MissingPackageBanner.Visibility = info.IsFound ? Visibility.Collapsed : Visibility.Visible;
-        if (!info.IsFound && hasCustomDirActive)
+    private void BindInstallState(SuiteInstallInfo info, HubSettings settings)
+    {
+        var reason = MissingSuite.Classify(info, settings.CustomToolsDirectory);
+        var missing = s_missingSuite.GetValueOrDefault(reason);
+
+        InstallStatusPill.Style = (Style)Application.Current.Resources[missing is null ? "HubNeutralBadgeStyle" : "HubCautionBadgeStyle"];
+        InstallStatusIcon.Glyph = missing is null ? "\uE930" : "\uE7BA";
+        string status = missing?.Status ?? info.InstallLabel;
+        string signatureHelp = reason is MissingSuiteReason.NotFoundWhileElevated or MissingSuiteReason.CustomFolderIgnoredWhileElevated
+            ? string.Empty
+            : info.SignatureStatus;
+        AutomationProperties.SetName(InstallStatusText, $"Sysinternals Suite: {status}");
+        AutomationProperties.SetHelpText(InstallStatusText, signatureHelp);
+        LiveRegion.SetText(InstallStatusText, status);
+        ToolTipService.SetToolTip(InstallStatusPill, signatureHelp.Length > 0 ? signatureHelp : null);
+
+        OpenToolsFolderButton.Visibility = VisibleWhen(missing is null);
+        DashboardPanel.Visibility = VisibleWhen(missing is null);
+        MissingSuiteCard.Visibility = VisibleWhen(missing is not null);
+        AllToolsLink.Content = info.TotalToolsCount == 1 ? "1 tool" : $"All {info.TotalToolsCount} tools";
+        if (missing is null) return;
+
+        bool offersInstall = reason is MissingSuiteReason.NotInstalled or MissingSuiteReason.NotFoundWhileElevated;
+        OpenSettingsButton.Visibility = VisibleWhen(!offersInstall);
+        InstallStoreButton.Visibility = VisibleWhen(offersInstall);
+        UseFolderButton.Visibility = VisibleWhen(reason == MissingSuiteReason.NotInstalled);
+        InstallPortableItem.Visibility = VisibleWhen(reason == MissingSuiteReason.NotInstalled);
+        OtherInstallOptionsButton.Visibility = VisibleWhen(offersInstall);
+        MissingSuiteTitle.Text = missing.Title;
+        MissingSuiteFolder.Text = settings.CustomToolsDirectory;
+        MissingSuiteFolder.Visibility = VisibleWhen(!offersInstall);
+        MissingSuiteDescription.Text = missing.Description;
+    }
+
+    private void BindWelcome(bool suiteFound)
+    {
+        bool showBanner = suiteFound && !UiLocalStateStore.Shared.Current.WelcomeBannerDismissed;
+        WelcomeBanner.Visibility = VisibleWhen(showBanner);
+        WelcomeButton.Visibility = VisibleWhen(!showBanner);
+    }
+
+    private void BindQuickAccess(IEnumerable<string> pinnedIds)
+    {
+        var pinned = pinnedIds
+            .Select(App.Discovery.FindTool)
+            .OfType<ToolInfo>()
+            .DistinctBy(tool => tool.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        NoPinnedToolsCard.Visibility = VisibleWhen(pinned.Count == 0);
+        if (pinned.Count == 0 && HoldsFocus(QuickAccessRepeater))
         {
-            MissingBannerTitle.Text = "Custom tools directory has no Sysinternals tools";
-            MissingBannerDescription.Text = $"{info.SignatureStatus}. Clear the custom tools directory in Settings to auto-detect Microsoft Sysinternals Suite, or install the official suite below.";
+            App.MainWindowInstance?.MoveFocus(ChooseToolsButton);
         }
-        else
+
+        foreach (var unpinned in _quickAccessTools.Except(pinned).ToList())
         {
-            MissingBannerTitle.Text = "Install official Microsoft Sysinternals Suite";
-            MissingBannerDescription.Text = "SysHub does not bundle Microsoft binaries. Install the official Sysinternals Suite from Microsoft Store or WinGet below and SysHub will detect all installed tools automatically.";
+            _quickAccessTools.Remove(unpinned);
         }
-
-        WelcomeSubtitleText.Text = info.TotalToolsCount > 0
-            ? $"Explore all {info.TotalToolsCount} utilities"
-            : "Explore Microsoft Sysinternals";
-        StatsTitleText.Text = $"{info.TotalToolsCount} utilities ready";
-        StatsSubtitleText.Text = $"{info.GuiToolsCount} GUI apps • {info.CliToolsCount} CLI tools";
-
-        PackageStatusFoundIcon.Visibility = info.IsFound ? Visibility.Visible : Visibility.Collapsed;
-        PackageStatusMissingIcon.Visibility = info.IsFound ? Visibility.Collapsed : Visibility.Visible;
-
-        PackageStatusTitle.Text = info.IsFound
-            ? (info.IsStorePackage ? "Store package linked" : "Sysinternals linked")
-            : (hasCustomDirActive ? "Custom directory invalid" : "Sysinternals not installed");
-        PackageStatusSubtitle.Text = info.IsFound
-            ? $"{info.FormattedVersion} • {(info.IsStorePackage ? "Microsoft signed" : info.SignatureStatus)}"
-            : (hasCustomDirActive
-                ? "Clear custom directory in Settings"
-                : "Click Install below to get official suite");
-        OpenToolsFolderHeroBtn.IsEnabled = info.IsFound;
-
-        var pinned = new List<ToolInfo>();
-        var seenPinned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var id in pinnedIds)
+        for (int i = 0; i < pinned.Count; i++)
         {
-            var tool = App.Discovery.FindTool(id);
-            if (tool is not null && seenPinned.Add(tool.Id))
+            if (i < _quickAccessTools.Count && _quickAccessTools[i] == pinned[i]) continue;
+            _quickAccessTools.Remove(pinned[i]);
+            _quickAccessTools.Insert(i, pinned[i]);
+        }
+        QuickAccessRepeater.Visibility = VisibleWhen(pinned.Count > 0);
+    }
+
+    private bool HoldsFocus(UIElement container)
+    {
+        var element = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
+        while (element is not null && element != container)
+        {
+            element = VisualTreeHelper.GetParent(element);
+        }
+        return element is not null;
+    }
+
+    // Run sends the raw arguments, because the Runner takes -accepteula in them as consent
+    // and Tool Detail can resend them after the user turns auto-accept off.
+    private void BindQuickCommands(bool autoAcceptEula, bool isStorePackage)
+    {
+        string eula = autoAcceptEula ? "-accepteula " : string.Empty;
+        string? pathVariable = Environment.GetEnvironmentVariable("PATH");
+        var commands = new List<QuickCommand>();
+        foreach (var def in FeaturedCommands)
+        {
+            if (App.Discovery.FindTool(def.ToolId) is { IsInstalled: true } tool)
             {
-                pinned.Add(tool);
+                string resolved = Environment.ExpandEnvironmentVariables(eula + def.Arguments);
+                string name = string.IsNullOrEmpty(tool.AliasName) ? tool.ExecutableName : tool.AliasName;
+                commands.Add(new QuickCommand(
+                    tool,
+                    def.Label,
+                    def.Arguments,
+                    $"{name.ToLowerInvariant()} {resolved}",
+                    ToolCommandLine.ForPowerShell(tool, resolved, isStorePackage, pathVariable)));
             }
         }
-        QuickAccessRepeater.ItemsSource = pinned;
+        // Replacing equal rows would drop keyboard focus from the one in use.
+        if (QuickCommandsRepeater.ItemsSource is not IReadOnlyList<QuickCommand> shown || !shown.SequenceEqual(commands))
+        {
+            QuickCommandsRepeater.ItemsSource = commands;
+        }
+        QuickCommandsSection.Visibility = VisibleWhen(commands.Count > 0);
+    }
 
-        PopulateQuickCliShortcuts();
-        PopulateRecentTools();
+    private void BindRecentTools(IEnumerable<string> recentIds)
+    {
+        var recent = recentIds.Select(App.Discovery.FindTool).OfType<ToolInfo>().Distinct().Take(8).ToList();
+        var buttons = RecentToolsWrap.Children;
+        foreach (var dropped in buttons.Where(button => !recent.Any(tool => IsFor(button, tool))).ToList())
+        {
+            buttons.Remove(dropped);
+        }
+        for (int i = 0; i < recent.Count; i++)
+        {
+            int shownAt = buttons.ToList().FindIndex(button => IsFor(button, recent[i]));
+            if (shownAt < 0)
+            {
+                buttons.Insert(i, CreateRecentButton(recent[i]));
+            }
+            else if (shownAt != i)
+            {
+                // Launching a tool moves its button to the front. Move keeps keyboard focus on it, and Remove plus Insert would not.
+                buttons.Move((uint)shownAt, (uint)i);
+            }
+        }
+        RecentToolsSection.Visibility = VisibleWhen(recent.Count > 0);
+
+        static bool IsFor(UIElement button, ToolInfo tool) => ((FrameworkElement)button).Tag == tool;
+    }
+
+    private Button CreateRecentButton(ToolInfo tool)
+    {
+        var button = new Button { Content = tool.DisplayName, Tag = tool };
+        AutomationProperties.SetHelpText(button, tool.IsGui ? "Starts the tool" : "Opens the tool's details");
+        button.Click += OpenTool_Click;
+        return button;
+    }
+
+    private static Visibility VisibleWhen(bool condition) => condition ? Visibility.Visible : Visibility.Collapsed;
+
+    private void SyncRescanUi()
+    {
+        bool scanning = App.Discovery.IsRescanning;
+        RescanButton.IsEnabled = !scanning;
+        RescanButton.Content = scanning ? "Scanning..." : "Rescan";
     }
 
     private void SyncAcquireUi()
     {
         bool active = App.Launcher.IsAcquireActive;
-        InstallStoreWinGetBtn.IsEnabled = !active;
-        InstallPortableWinGetBtn.IsEnabled = !active;
-        CancelInstallBtn.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+
+        // Disabling or hiding a focused button moves focus on, so the button that takes over has to be usable first.
+        if (active)
+        {
+            CancelInstallButton.Visibility = Visibility.Visible;
+            InstallStoreButton.IsEnabled = false;
+        }
+        else
+        {
+            InstallStoreButton.IsEnabled = true;
+            if (HoldsFocus(CancelInstallButton)) App.MainWindowInstance?.MoveFocus(InstallStoreButton);
+            CancelInstallButton.Visibility = Visibility.Collapsed;
+        }
+        InstallPortableItem.IsEnabled = !active;
+
+        InstallingText.Visibility = VisibleWhen(active);
+        bool showProgress = active && s_uiSettings.AnimationsEnabled;
+        InstallProgress.IsIndeterminate = showProgress;
+        InstallProgress.Visibility = VisibleWhen(showProgress);
 
         bool showLog = active || App.Launcher.HasAcquireLog;
-        InstallLogBorder.Visibility = showLog ? Visibility.Visible : Visibility.Collapsed;
+        InstallLogBorder.Visibility = VisibleWhen(showLog);
         if (showLog)
         {
             UpdateAcquireLog(App.Launcher.AcquireLogText);
@@ -317,114 +331,70 @@ public sealed partial class HomePage : Page
         InstallLogScrollViewer.ChangeView(null, InstallLogScrollViewer.ScrollableHeight, null, true);
     }
 
-    private void PopulateQuickCliShortcuts()
+    private async void OpenTool_Click(object sender, RoutedEventArgs e)
     {
-        var items = new List<QuickCliShortcutItem>();
-        foreach (var def in FeaturedCliShortcuts)
+        if (sender is not FrameworkElement { Tag: ToolInfo tool }) return;
+        if (tool.IsGui)
         {
-            var tool = App.Discovery.FindTool(def.ToolId);
-            if (tool is null) continue;
-            items.Add(new QuickCliShortcutItem
-            {
-                Tool = tool,
-                Label = def.Label,
-                CommandKeycap = def.CommandKeycap,
-                Args = def.Args
-            });
+            await LaunchAsync(tool, tool.LaunchesElevated);
         }
-        QuickCliCommandsRepeater.ItemsSource = items;
-    }
-
-    private void PopulateRecentTools()
-    {
-        RecentToolsWrap.Children.Clear();
-        var recentIds = App.Settings.Current.RecentToolIds;
-        var recentTools = recentIds
-            .Select(id => App.Discovery.FindTool(id))
-            .Where(t => t is not null)
-            .Cast<ToolInfo>()
-            .Take(8)
-            .ToList();
-
-        RecentToolsCard.Visibility = recentTools.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var tool in recentTools)
+        else
         {
-            var btn = new Button
-            {
-                Content = tool.DisplayName,
-                Padding = new Thickness(10, 4, 10, 4),
-                FontSize = 12
-            };
-            btn.Click += (_, _) => App.MainWindowInstance?.NavigateToTool(tool);
-            RecentToolsWrap.Children.Add(btn);
+            App.MainWindowInstance?.NavigateToTool(tool);
         }
     }
 
-    private void QuickTile_Loaded(object sender, RoutedEventArgs e)
+    private static async Task LaunchAsync(ToolInfo tool, bool elevated)
     {
-        if (sender is UIElement el)
-        {
-            CompositionHelper.AttachSpringHover(el, 1.045f, -3f);
-        }
-    }
-
-    private async void QuickTile_Click(object sender, RoutedEventArgs e)
-    {
+        string title = $"{tool.DisplayName} did not start";
         try
         {
-            if (sender is FrameworkElement { Tag: ToolInfo tool })
-            {
-                var res = await App.Launcher.LaunchToolAsync(tool);
-                if (!res.Success) App.MainWindowInstance?.ShowToast(res.Message, InfoBarSeverity.Warning);
-            }
+            var res = await App.Launcher.LaunchToolAsync(tool, elevated);
+            if (res.Success) return;
+            bool userDeclined = res.ErrorCode == "uac_cancelled";
+            App.MainWindowInstance?.ShowToast(res.Message, userDeclined ? InfoBarSeverity.Warning : InfoBarSeverity.Error, title);
         }
         catch (Exception ex)
         {
-            App.LogUiError("HomePage.QuickTile_Click", ex);
-            App.MainWindowInstance?.ShowToast("Failed to launch utility.", InfoBarSeverity.Warning);
+            App.LogUiError("HomePage.LaunchAsync", ex);
+            App.MainWindowInstance?.ShowToast("Something went wrong while SysHub started the tool.", InfoBarSeverity.Error, title);
         }
     }
 
-    private void QuickCliCommand_Click(object sender, RoutedEventArgs e)
+    private void RunQuickCommand_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { Tag: QuickCliShortcutItem item })
+        if (sender is FrameworkElement { Tag: QuickCommand command })
         {
-            App.MainWindowInstance?.NavigateToTool(item.Tool, autoRunArguments: item.Args);
+            App.MainWindowInstance?.NavigateToTool(command.Tool, autoRunArguments: command.RawArguments);
+        }
+    }
+
+    private void CopyQuickCommand_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: QuickCommand command }) return;
+        try
+        {
+            var package = new DataPackage();
+            package.SetText(command.ClipboardText);
+            Clipboard.SetContent(package);
+            Clipboard.Flush();
+            App.MainWindowInstance?.ShowToast(command.ClipboardText, InfoBarSeverity.Informational, "Copied");
+        }
+        catch (Exception ex)
+        {
+            App.LogUiError("HomePage.CopyQuickCommand_Click", ex);
+            App.MainWindowInstance?.ShowToast("SysHub could not copy the command. Try again.", InfoBarSeverity.Error, "Copy failed");
         }
     }
 
     private async void ContextLaunch_Click(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            if (sender is FrameworkElement { Tag: ToolInfo tool })
-            {
-                var res = await App.Launcher.LaunchToolAsync(tool, forceElevated: null);
-                if (!res.Success) App.MainWindowInstance?.ShowToast(res.Message, InfoBarSeverity.Warning);
-            }
-        }
-        catch (Exception ex)
-        {
-            App.LogUiError("HomePage.ContextLaunch_Click", ex);
-            App.MainWindowInstance?.ShowToast("Failed to launch utility.", InfoBarSeverity.Warning);
-        }
+        if (sender is FrameworkElement { Tag: ToolInfo tool }) await LaunchAsync(tool, tool.LaunchesElevated);
     }
 
-    private async void ContextLaunchAdmin_Click(object sender, RoutedEventArgs e)
+    private async void ContextLaunchAlt_Click(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            if (sender is FrameworkElement { Tag: ToolInfo tool })
-            {
-                var res = await App.Launcher.LaunchToolAsync(tool, forceElevated: true);
-                if (!res.Success) App.MainWindowInstance?.ShowToast(res.Message, InfoBarSeverity.Warning);
-            }
-        }
-        catch (Exception ex)
-        {
-            App.LogUiError("HomePage.ContextLaunchAdmin_Click", ex);
-            App.MainWindowInstance?.ShowToast("Failed to launch utility as Administrator.", InfoBarSeverity.Warning);
-        }
+        if (sender is FrameworkElement { Tag: ToolInfo tool }) await LaunchAsync(tool, !tool.LaunchesElevated);
     }
 
     private void ContextDetails_Click(object sender, RoutedEventArgs e)
@@ -446,7 +416,7 @@ public sealed partial class HomePage : Page
             if (!ok)
             {
                 tool.IsPinned = previous;
-                App.MainWindowInstance?.ShowToast("Failed to update pinned tools.", InfoBarSeverity.Warning, "Settings error");
+                App.MainWindowInstance?.ShowToast("Could not save your pinned tools.", InfoBarSeverity.Error, "Pin not changed");
             }
             BindDashboard(force: true);
         }
@@ -454,18 +424,21 @@ public sealed partial class HomePage : Page
         {
             tool.IsPinned = previous;
             App.LogUiError("HomePage.ContextTogglePin_Click", ex);
-            App.MainWindowInstance?.ShowToast("Failed to update pinned tools.", InfoBarSeverity.Warning, "Settings error");
+            App.MainWindowInstance?.ShowToast("Could not save your pinned tools.", InfoBarSeverity.Error, "Pin not changed");
             BindDashboard(force: true);
         }
     }
 
-    private void WelcomeHeroCard_Click(object sender, RoutedEventArgs e)
+    private void OpenWelcome_Click(object sender, RoutedEventArgs e)
         => App.MainWindowInstance?.NavigateToTag("tour");
 
-    private void StatsHeroCard_Click(object sender, RoutedEventArgs e)
-        => App.MainWindowInstance?.NavigateToTag("all");
+    private void WelcomeBanner_CloseButtonClick(InfoBar sender, object args)
+    {
+        UiLocalStateStore.Shared.Update(state => state.WelcomeBannerDismissed = true);
+        BindWelcome(suiteFound: true);
+    }
 
-    private void StatusHeroCard_Click(object sender, RoutedEventArgs e)
+    private void OpenSettings_Click(object sender, RoutedEventArgs e)
         => App.MainWindowInstance?.NavigateToTag("settings");
 
     private void OpenToolsFolder_Click(object sender, RoutedEventArgs e)
@@ -475,41 +448,34 @@ public sealed partial class HomePage : Page
         => App.MainWindowInstance?.NavigateToTag("all");
 
     private async void InstallStoreWinGet_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            await StartSuiteAcquisitionAsync(edition: "store");
-        }
-        catch (Exception ex)
-        {
-            App.LogUiError("HomePage.InstallStoreWinGet_Click", ex);
-            App.MainWindowInstance?.ShowToast("Failed to start WinGet installation.", InfoBarSeverity.Warning);
-        }
-    }
+        => await StartSuiteAcquisitionAsync(AcquireEdition.Store);
 
     private async void InstallPortableWinGet_Click(object sender, RoutedEventArgs e)
+        => await StartSuiteAcquisitionAsync(AcquireEdition.WinGetPortable);
+
+    private async Task StartSuiteAcquisitionAsync(AcquireEdition edition)
     {
+        const string failedTitle = "Install did not start";
         try
         {
-            await StartSuiteAcquisitionAsync(edition: "portable");
+            var res = await App.Launcher.StartAcquireAsync(
+                edition,
+                upgrade: false,
+                initialStatusLine: "Starting WinGet installation of official Microsoft Sysinternals Suite...");
+            SyncAcquireUi();
+            if (res.Success)
+            {
+                App.MainWindowInstance?.ShowToast("Follow the progress in the install log on Home.", InfoBarSeverity.Informational, "Installing the Sysinternals Suite");
+            }
+            else
+            {
+                App.MainWindowInstance?.ShowToast(res.Message, InfoBarSeverity.Error, failedTitle);
+            }
         }
         catch (Exception ex)
         {
-            App.LogUiError("HomePage.InstallPortableWinGet_Click", ex);
-            App.MainWindowInstance?.ShowToast("Failed to start WinGet installation.", InfoBarSeverity.Warning);
-        }
-    }
-
-    private async Task StartSuiteAcquisitionAsync(string edition)
-    {
-        var res = await App.Launcher.StartAcquireAsync(
-            edition,
-            upgrade: false,
-            initialStatusLine: "Starting WinGet installation of official Microsoft Sysinternals Suite...");
-        SyncAcquireUi();
-        if (!res.Success)
-        {
-            App.MainWindowInstance?.ShowToast(res.Message, InfoBarSeverity.Warning);
+            App.LogUiError("HomePage.StartSuiteAcquisitionAsync", ex);
+            App.MainWindowInstance?.ShowToast("Something went wrong while SysHub started the install.", InfoBarSeverity.Error, failedTitle);
         }
     }
 
@@ -522,7 +488,7 @@ public sealed partial class HomePage : Page
         catch (Exception ex)
         {
             App.LogUiError("HomePage.CancelInstall_Click", ex);
-            App.MainWindowInstance?.ShowToast("Could not cancel WinGet operation.", InfoBarSeverity.Warning);
+            App.MainWindowInstance?.ShowToast("SysHub could not cancel the install.", InfoBarSeverity.Error, "Install not cancelled");
         }
     }
 
@@ -531,35 +497,37 @@ public sealed partial class HomePage : Page
         try
         {
             var res = await App.Launcher.OpenMicrosoftStoreAsync();
-            if (!res.Success) App.MainWindowInstance?.ShowToast(res.Message, InfoBarSeverity.Warning);
+            if (!res.Success) App.MainWindowInstance?.ShowToast(res.Message, InfoBarSeverity.Error, "Microsoft Store did not open");
         }
         catch (Exception ex)
         {
             App.LogUiError("HomePage.OpenMicrosoftStore_Click", ex);
-            App.MainWindowInstance?.ShowToast("Could not open Microsoft Store.", InfoBarSeverity.Warning);
+            App.MainWindowInstance?.ShowToast("SysHub could not open the Microsoft Store page.", InfoBarSeverity.Error, "Microsoft Store did not open");
         }
     }
 
     private async void RescanAfterInstall_Click(object sender, RoutedEventArgs e)
     {
+        if (App.Discovery.IsRescanning) return;
         try
         {
             bool ok = await App.Discovery.RescanAsync();
             BindDashboard(force: true);
             if (!ok)
             {
-                App.MainWindowInstance?.ShowToast("Could not rescan Sysinternals tools.", InfoBarSeverity.Warning, "Rescan failed");
+                App.MainWindowInstance?.ShowToast("SysHub could not look for the Sysinternals tools.", InfoBarSeverity.Error, "Rescan failed");
                 return;
             }
+            int count = App.Discovery.Tools.Count;
             App.MainWindowInstance?.ShowToast(
-                $"Rescanned: {App.Discovery.Tools.Count} Sysinternals tools found.",
-                App.Discovery.Tools.Count > 0 ? InfoBarSeverity.Success : InfoBarSeverity.Informational,
+                $"Rescanned: {count} {(count == 1 ? "tool" : "tools")} found.",
+                count > 0 ? InfoBarSeverity.Success : InfoBarSeverity.Informational,
                 "Scan complete");
         }
         catch (Exception ex)
         {
             App.LogUiError("HomePage.RescanAfterInstall_Click", ex);
-            App.MainWindowInstance?.ShowToast("Could not rescan Sysinternals tools.", InfoBarSeverity.Warning, "Rescan failed");
+            App.MainWindowInstance?.ShowToast("SysHub could not look for the Sysinternals tools.", InfoBarSeverity.Error, "Rescan failed");
         }
     }
 }

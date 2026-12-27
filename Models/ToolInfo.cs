@@ -2,21 +2,27 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
-using Windows.UI;
 
 namespace SysinternalsHub.Models;
 
 public sealed record CommandPreset(string Label, string Arguments, string Description);
 
+/// <summary>When a launch from the window starts a tool as administrator.</summary>
+public enum LaunchElevation
+{
+    OnRequest,
+    ByDefault,
+    /// <summary>SysHub runs as administrator, and a tool inherits its rights.</summary>
+    Always
+}
+
 public sealed class ToolInfo : INotifyPropertyChanged
 {
-    [ThreadStatic]
-    private static Dictionary<SysinternalsCategory, Brush>? s_cliTileBrushCache;
-
     private string _displayName = string.Empty;
     private string _executableName = string.Empty;
     private string _fullExecutablePath = string.Empty;
@@ -36,6 +42,7 @@ public sealed class ToolInfo : INotifyPropertyChanged
     private string _fileVersion = string.Empty;
     private bool _isInstalled;
     private bool _isPinned;
+    private LaunchElevation _launchElevation;
     private DateTimeOffset? _lastLaunchedAt;
     private ImageSource? _cachedIconSource;
 
@@ -44,19 +51,19 @@ public sealed class ToolInfo : INotifyPropertyChanged
     public required string DisplayName
     {
         get => _displayName;
-        set => SetField(ref _displayName, value);
+        set
+        {
+            if (SetField(ref _displayName, value))
+            {
+                OnPropertyChanged(nameof(AccessibleName));
+            }
+        }
     }
 
     public required string ExecutableName
     {
         get => _executableName;
-        set
-        {
-            if (SetField(ref _executableName, value))
-            {
-                OnPropertyChanged(nameof(DefaultCommandExample));
-            }
-        }
+        set => SetField(ref _executableName, value);
     }
 
     public required string FullExecutablePath
@@ -68,13 +75,7 @@ public sealed class ToolInfo : INotifyPropertyChanged
     public string AliasName
     {
         get => _aliasName;
-        set
-        {
-            if (SetField(ref _aliasName, value))
-            {
-                OnPropertyChanged(nameof(DefaultCommandExample));
-            }
-        }
+        set => SetField(ref _aliasName, value);
     }
 
     public bool IsGui
@@ -85,8 +86,10 @@ public sealed class ToolInfo : INotifyPropertyChanged
             if (SetField(ref _isGui, value))
             {
                 OnPropertyChanged(nameof(TypeBadgeText));
+                OnPropertyChanged(nameof(AccessibleName));
                 OnPropertyChanged(nameof(MetadataLine));
                 OnPropertyChanged(nameof(PrimaryActionLabel));
+                OnPropertyChanged(nameof(OtherActionLabel));
             }
         }
     }
@@ -101,7 +104,6 @@ public sealed class ToolInfo : INotifyPropertyChanged
                 OnPropertyChanged(nameof(CategoryName));
                 OnPropertyChanged(nameof(CategoryShortName));
                 OnPropertyChanged(nameof(MetadataLine));
-                OnPropertyChanged(nameof(CliIconTileBrush));
             }
         }
     }
@@ -138,6 +140,7 @@ public sealed class ToolInfo : INotifyPropertyChanged
             if (SetField(ref _requiresAdminRecommended, value))
             {
                 OnPropertyChanged(nameof(AdminBadgeVisibility));
+                OnPropertyChanged(nameof(AccessibleName));
                 OnPropertyChanged(nameof(MetadataLine));
             }
         }
@@ -158,13 +161,7 @@ public sealed class ToolInfo : INotifyPropertyChanged
     public IReadOnlyList<CommandPreset> Presets
     {
         get => _presets;
-        set
-        {
-            if (SetField(ref _presets, value))
-            {
-                OnPropertyChanged(nameof(DefaultCommandExample));
-            }
-        }
+        set => SetField(ref _presets, value);
     }
 
     public long FileSizeBytes
@@ -202,6 +199,25 @@ public sealed class ToolInfo : INotifyPropertyChanged
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(PinGlyph));
                 OnPropertyChanged(nameof(PinTooltip));
+                OnPropertyChanged(nameof(AccessibleName));
+            }
+        }
+    }
+
+    public LaunchElevation LaunchElevation
+    {
+        get => _launchElevation;
+        set
+        {
+            if (SetField(ref _launchElevation, value))
+            {
+                OnPropertyChanged(nameof(LaunchesElevated));
+                OnPropertyChanged(nameof(PrimaryActionLabel));
+                OnPropertyChanged(nameof(PrimaryActionGlyph));
+                OnPropertyChanged(nameof(OtherActionLabel));
+                OnPropertyChanged(nameof(OtherActionGlyph));
+                OnPropertyChanged(nameof(OtherActionVisibility));
+                OnPropertyChanged(nameof(AdminActionVisibility));
             }
         }
     }
@@ -238,11 +254,36 @@ public sealed class ToolInfo : INotifyPropertyChanged
     public string CategoryName => CategoryMeta.For(Category).DisplayName;
     public string CategoryShortName => CategoryMeta.For(Category).ShortName;
 
-    public Brush CliIconTileBrush => GetOrCreateCategoryBrush(Category);
+    public string PinGlyph => IsPinned ? "\uE841" : "\uE718";
+    public string PinTooltip => IsPinned ? "Unpin from Quick access" : "Pin to Quick access";
+    public string AccessibleName =>
+        $"{DisplayName}, {TypeBadgeText}"
+        + (RequiresAdminRecommended ? ", administrator recommended" : string.Empty)
+        + (IsPinned ? ", pinned" : string.Empty);
 
-    public string PinGlyph => IsPinned ? "\uE735" : "\uE734";
-    public string PinTooltip => IsPinned ? "Unpin from Quick Access" : "Pin to Quick Access";
-    public string PrimaryActionLabel => IsGui ? "Launch" : "Run in Terminal";
+    // RegJump opens Registry Editor and ends, so SysHub.exe starts it without a terminal.
+    private bool OpensTerminal => !IsGui && !string.Equals(Id, "regjump", StringComparison.OrdinalIgnoreCase);
+
+    // The labels and the clicks both read this, so a button always does what it says.
+    public bool LaunchesElevated => LaunchElevation != LaunchElevation.OnRequest;
+    public string PrimaryActionLabel => (OpensTerminal, LaunchesElevated) switch
+    {
+        (false, false) => "Launch",
+        (false, true) => "Launch as administrator",
+        (true, false) => "Run in Terminal",
+        (true, true) => "Run as administrator"
+    };
+    public string OtherActionLabel => (OpensTerminal, LaunchesElevated) switch
+    {
+        (_, false) => "Run as administrator",
+        (false, true) => "Launch without administrator rights",
+        (true, true) => "Run without administrator rights"
+    };
+    public string PrimaryActionGlyph => ActionGlyph(LaunchesElevated);
+    public string OtherActionGlyph => ActionGlyph(!LaunchesElevated);
+    private static string ActionGlyph(bool elevated) => elevated ? "\uEA18" : "\uE768";
+    public Visibility OtherActionVisibility => LaunchElevation == LaunchElevation.Always ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility AdminActionVisibility => LaunchesElevated ? Visibility.Collapsed : Visibility.Visible;
 
     public string FileSizeText => FileSizeBytes switch
     {
@@ -251,11 +292,6 @@ public sealed class ToolInfo : INotifyPropertyChanged
         < 1024 * 1024 => $"{FileSizeBytes / 1024.0:F0} KB",
         _ => $"{FileSizeBytes / (1024.0 * 1024.0):F2} MB"
     };
-
-    public string DefaultCommandExample =>
-        Presets.Count > 0 && !string.IsNullOrWhiteSpace(Presets[0].Arguments)
-            ? $"{(string.IsNullOrEmpty(AliasName) ? ExecutableName : AliasName)} {Presets[0].Arguments}"
-            : (string.IsNullOrEmpty(AliasName) ? ExecutableName : AliasName);
 
     public override string ToString() => DisplayName;
 
@@ -316,38 +352,6 @@ public sealed class ToolInfo : INotifyPropertyChanged
         IsPinned = isPinned;
     }
 
-    private static Brush GetOrCreateCategoryBrush(SysinternalsCategory category)
-    {
-        s_cliTileBrushCache ??= new Dictionary<SysinternalsCategory, Brush>(6);
-        if (s_cliTileBrushCache.TryGetValue(category, out var cached))
-        {
-            return cached;
-        }
-
-        var (top, bottom) = category switch
-        {
-            SysinternalsCategory.Process => (Color.FromArgb(255, 45, 108, 176), Color.FromArgb(255, 30, 74, 130)),
-            SysinternalsCategory.FileAndDisk => (Color.FromArgb(255, 34, 122, 108), Color.FromArgb(255, 22, 86, 78)),
-            SysinternalsCategory.Networking => (Color.FromArgb(255, 76, 98, 196), Color.FromArgb(255, 52, 68, 150)),
-            SysinternalsCategory.Security => (Color.FromArgb(255, 178, 114, 34), Color.FromArgb(255, 134, 82, 22)),
-            SysinternalsCategory.SystemInfo => (Color.FromArgb(255, 36, 120, 152), Color.FromArgb(255, 24, 84, 112)),
-            _ => (Color.FromArgb(255, 86, 98, 116), Color.FromArgb(255, 58, 68, 84))
-        };
-
-        var brush = new LinearGradientBrush
-        {
-            StartPoint = new Windows.Foundation.Point(0.2, 0),
-            EndPoint = new Windows.Foundation.Point(0.8, 1),
-            GradientStops =
-            {
-                new GradientStop { Color = top, Offset = 0.0 },
-                new GradientStop { Color = bottom, Offset = 1.0 }
-            }
-        };
-        s_cliTileBrushCache[category] = brush;
-        return brush;
-    }
-
     public event PropertyChangedEventHandler? PropertyChanged;
 
     private bool SetField<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
@@ -360,4 +364,79 @@ public sealed class ToolInfo : INotifyPropertyChanged
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+}
+
+public static class ToolSearch
+{
+    private static readonly Func<ToolInfo, Query, bool>[] s_tiersBestFirst =
+    [
+        IsNamed,
+        StartsName,
+        StartsWordInName,
+        IsInsideName,
+        IsInsideDescription
+    ];
+
+    /// <summary>Returns the matching tools, best match first. Ties are ordered by display name.</summary>
+    public static IReadOnlyList<ToolInfo> Rank(IEnumerable<ToolInfo> tools, string? query)
+    {
+        var parsed = Query.Parse(query);
+        if (parsed.Key.Length == 0) return [];
+
+        return tools
+            .Select(tool => (Tool: tool, Tier: Array.FindIndex(s_tiersBestFirst, matches => matches(tool, parsed))))
+            .Where(hit => hit.Tier >= 0)
+            .OrderBy(hit => hit.Tier)
+            .ThenBy(hit => hit.Tool.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .Select(hit => hit.Tool)
+            .ToArray();
+    }
+
+    /// <summary>Returns the tool the query names in full, or null when it names none or more than one.</summary>
+    public static ToolInfo? FindExact(IEnumerable<ToolInfo> tools, string? query)
+    {
+        var parsed = Query.Parse(query);
+        var named = tools.Where(tool => IsNamed(tool, parsed)).Take(2).ToArray();
+        return named.Length == 1 ? named[0] : null;
+    }
+
+    private static bool IsNamed(ToolInfo tool, Query query)
+        => TypedNames(tool).Any(name => name.Equals(query.Key, StringComparison.OrdinalIgnoreCase));
+
+    private static bool StartsName(ToolInfo tool, Query query)
+        => TypedNames(tool).Any(name => name.StartsWith(query.Key, StringComparison.OrdinalIgnoreCase));
+
+    private static bool StartsWordInName(ToolInfo tool, Query query)
+        => tool.DisplayName.Split(' ').Any(word => ToKey(word).StartsWith(query.Key, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsInsideName(ToolInfo tool, Query query)
+        => new[] { tool.Id, tool.DisplayName, ExecutableStem(tool) }
+            .Any(name => ToKey(name).Contains(query.Key, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsInsideDescription(ToolInfo tool, Query query)
+        => tool.ShortDescription.Contains(query.Text, StringComparison.OrdinalIgnoreCase)
+            || tool.CategoryName.Contains(query.Text, StringComparison.OrdinalIgnoreCase);
+
+    private static IEnumerable<string> TypedNames(ToolInfo tool)
+    {
+        string stem = ExecutableStem(tool);
+        return new[] { tool.Id, tool.DisplayName, stem, $"{stem}.exe", $"{stem}64", $"{stem}64.exe" }.Select(ToKey);
+    }
+
+    private static string ExecutableStem(ToolInfo tool)
+    {
+        string stem = Path.GetFileNameWithoutExtension(tool.ExecutableName);
+        return stem.EndsWith("64", StringComparison.Ordinal) ? stem[..^2] : stem;
+    }
+
+    private static string ToKey(string text) => string.Concat(text.Where(char.IsLetterOrDigit));
+
+    private readonly record struct Query(string Key, string Text)
+    {
+        public static Query Parse(string? raw)
+        {
+            string text = (raw ?? string.Empty).Trim();
+            return new Query(ToKey(text), text);
+        }
+    }
 }

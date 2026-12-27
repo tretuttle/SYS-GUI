@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -12,8 +13,9 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 use windows_sys::Win32::UI::Controls::LIM_SMALL;
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION,
-    NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_ERROR, NIIF_NOSOUND, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4,
+    NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
@@ -30,6 +32,7 @@ use crate::win32::to_wide;
 
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_TRAY_QUIT: u32 = WM_APP + 2;
+const WM_TRAY_NOTIFY: u32 = WM_APP + 3;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const TRAY_ICON_ID: u32 = 1;
 const IDI_APP_ICON: usize = 1;
@@ -61,11 +64,15 @@ pub struct TrayDiagnostics {
     pub taskbar_created_msg: u32,
     pub add_count: Arc<AtomicU32>,
     pub last_add_ok: Arc<AtomicBool>,
+    pub notify_count: Arc<AtomicU32>,
+    pub last_notify_ok: Arc<AtomicBool>,
 }
 
 pub struct TrayHost {
     hwnd_raw: isize,
+    show_icon: bool,
     pinned_items: Arc<Mutex<Vec<PinnedMenuItem>>>,
+    pending_notifications: Arc<Mutex<VecDeque<(String, String)>>>,
     diagnostics: TrayDiagnostics,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -76,24 +83,42 @@ struct TrayWindowState {
     owns_icon: bool,
     events_tx: mpsc::Sender<TrayEvent>,
     pinned_items: Arc<Mutex<Vec<PinnedMenuItem>>>,
+    pending_notifications: Arc<Mutex<VecDeque<(String, String)>>>,
     active_menu_pinned_snapshot: Mutex<Vec<String>>,
+    registration: IconRegistration,
+}
+
+struct IconRegistration {
+    enabled: bool,
     add_count: Arc<AtomicU32>,
     last_add_ok: Arc<AtomicBool>,
+    notify_count: Arc<AtomicU32>,
+    last_notify_ok: Arc<AtomicBool>,
 }
 
 impl TrayHost {
     pub fn start(
         class_suffix: &str,
         is_elevated: bool,
+        show_icon: bool,
         initial_pinned: Vec<PinnedMenuItem>,
         events_tx: mpsc::Sender<TrayEvent>,
     ) -> Result<Self, String> {
         let pinned_items = Arc::new(Mutex::new(initial_pinned));
         let pinned_clone = Arc::clone(&pinned_items);
+        let pending_notifications = Arc::new(Mutex::new(VecDeque::new()));
+        let pending_clone = Arc::clone(&pending_notifications);
         let add_count = Arc::new(AtomicU32::new(0));
         let last_add_ok = Arc::new(AtomicBool::new(false));
-        let add_count_t = Arc::clone(&add_count);
-        let last_add_ok_t = Arc::clone(&last_add_ok);
+        let notify_count = Arc::new(AtomicU32::new(0));
+        let last_notify_ok = Arc::new(AtomicBool::new(false));
+        let registration = IconRegistration {
+            enabled: show_icon,
+            add_count: Arc::clone(&add_count),
+            last_add_ok: Arc::clone(&last_add_ok),
+            notify_count: Arc::clone(&notify_count),
+            last_notify_ok: Arc::clone(&last_notify_ok),
+        };
         let class_name = format!("SysHubTrayHostClass_{class_suffix}");
 
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(isize, u32), String>>(1);
@@ -106,8 +131,8 @@ impl TrayHost {
                     is_elevated,
                     events_tx,
                     pinned_clone,
-                    add_count_t,
-                    last_add_ok_t,
+                    pending_clone,
+                    registration,
                     ready_tx,
                 );
             })
@@ -119,12 +144,16 @@ impl TrayHost {
 
         Ok(Self {
             hwnd_raw,
+            show_icon,
             pinned_items,
+            pending_notifications,
             diagnostics: TrayDiagnostics {
                 hwnd_raw,
                 taskbar_created_msg: taskbar_msg,
                 add_count,
                 last_add_ok,
+                notify_count,
+                last_notify_ok,
             },
             thread: Some(handle),
         })
@@ -133,6 +162,21 @@ impl TrayHost {
     pub fn update_pinned(&self, items: Vec<PinnedMenuItem>) {
         if let Ok(mut guard) = self.pinned_items.lock() {
             *guard = items.into_iter().take(MAX_PINNED_TRAY_ITEMS).collect();
+        }
+    }
+
+    pub fn notify_error(&self, title: &str, message: &str) {
+        if !self.show_icon || self.hwnd_raw == 0 {
+            return;
+        }
+        if let Ok(mut queue) = self.pending_notifications.lock() {
+            queue.push_back((title.to_string(), message.to_string()));
+        }
+        let hwnd = self.hwnd_raw as HWND;
+        unsafe {
+            if IsWindow(hwnd) != 0 {
+                PostMessageW(hwnd, WM_TRAY_NOTIFY, 0, 0);
+            }
         }
     }
 
@@ -167,8 +211,8 @@ fn run_tray_thread(
     is_elevated: bool,
     events_tx: mpsc::Sender<TrayEvent>,
     pinned_items: Arc<Mutex<Vec<PinnedMenuItem>>>,
-    add_count: Arc<AtomicU32>,
-    last_add_ok: Arc<AtomicBool>,
+    pending_notifications: Arc<Mutex<VecDeque<(String, String)>>>,
+    registration: IconRegistration,
     ready_tx: mpsc::SyncSender<Result<(isize, u32), String>>,
 ) {
     let hinstance: HINSTANCE = unsafe { GetModuleHandleW(ptr::null()) };
@@ -206,9 +250,9 @@ fn run_tray_thread(
         owns_icon,
         events_tx,
         pinned_items,
+        pending_notifications,
         active_menu_pinned_snapshot: Mutex::new(Vec::new()),
-        add_count,
-        last_add_ok,
+        registration,
     });
     let state_ptr = Box::into_raw(state);
 
@@ -269,7 +313,7 @@ fn run_tray_thread(
     }
 
     unsafe {
-        remove_tray_icon(hwnd);
+        remove_tray_icon(hwnd, &*state_ptr);
         if IsWindow(hwnd) != 0 {
             DestroyWindow(hwnd);
         }
@@ -326,7 +370,47 @@ fn build_notify_icon_data(hwnd: HWND, hicon: HICON) -> NOTIFYICONDATAW {
     nid
 }
 
+fn copy_wide_truncated(buf: &mut [u16], text: &str) {
+    buf.fill(0);
+    let max_units = buf.len().saturating_sub(1);
+    let mut written = 0usize;
+    for ch in text.chars() {
+        let len = ch.len_utf16();
+        if written + len > max_units {
+            break;
+        }
+        ch.encode_utf16(&mut buf[written..written + len]);
+        written += len;
+    }
+}
+
+pub fn build_info_notify_icon_data(hwnd: HWND, title: &str, message: &str) -> NOTIFYICONDATAW {
+    let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = TRAY_ICON_ID;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_ERROR | NIIF_NOSOUND;
+    copy_wide_truncated(&mut nid.szInfoTitle, title);
+    copy_wide_truncated(&mut nid.szInfo, message);
+    nid
+}
+
+fn show_tray_notification(hwnd: HWND, st: &TrayWindowState, title: &str, message: &str) -> bool {
+    if !st.registration.enabled {
+        return false;
+    }
+    let nid = build_info_notify_icon_data(hwnd, title, message);
+    let ok = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) } != 0;
+    st.registration.notify_count.fetch_add(1, Ordering::SeqCst);
+    st.registration.last_notify_ok.store(ok, Ordering::SeqCst);
+    ok
+}
+
 fn add_tray_icon(hwnd: HWND, st: &TrayWindowState) -> bool {
+    if !st.registration.enabled {
+        return false;
+    }
     let nid = build_notify_icon_data(hwnd, st.hicon);
     let mut ok = false;
     for attempt in 0..3 {
@@ -343,12 +427,15 @@ fn add_tray_icon(hwnd: HWND, st: &TrayWindowState) -> bool {
             Shell_NotifyIconW(NIM_SETVERSION, &nid);
         }
     }
-    st.add_count.fetch_add(1, Ordering::SeqCst);
-    st.last_add_ok.store(ok, Ordering::SeqCst);
+    st.registration.add_count.fetch_add(1, Ordering::SeqCst);
+    st.registration.last_add_ok.store(ok, Ordering::SeqCst);
     ok
 }
 
-fn remove_tray_icon(hwnd: HWND) {
+fn remove_tray_icon(hwnd: HWND, st: &TrayWindowState) {
+    if !st.registration.enabled {
+        return;
+    }
     let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     nid.hWnd = hwnd;
@@ -381,7 +468,7 @@ unsafe extern "system" fn tray_wnd_proc(
     let st = unsafe { &*state_ptr };
 
     if st.wm_taskbar_created != 0 && msg == st.wm_taskbar_created {
-        remove_tray_icon(hwnd);
+        remove_tray_icon(hwnd, st);
         let ok = add_tray_icon(hwnd, st);
         return if ok { 1 } else { 0 };
     }
@@ -449,7 +536,7 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_CLOSE => {
             // Non-forced taskkill sends WM_CLOSE to top-level windows: initiate clean exit!
             let _ = st.events_tx.send(TrayEvent::ExitRequested);
-            remove_tray_icon(hwnd);
+            remove_tray_icon(hwnd, st);
             unsafe {
                 DestroyWindow(hwnd);
             }
@@ -462,15 +549,26 @@ unsafe extern "system" fn tray_wnd_proc(
             }
             0
         }
+        WM_TRAY_NOTIFY => {
+            let items: Vec<(String, String)> = st
+                .pending_notifications
+                .lock()
+                .map(|mut q| q.drain(..).collect())
+                .unwrap_or_default();
+            for (title, message) in items {
+                show_tray_notification(hwnd, st, &title, &message);
+            }
+            0
+        }
         WM_TRAY_QUIT => {
-            remove_tray_icon(hwnd);
+            remove_tray_icon(hwnd, st);
             unsafe {
                 DestroyWindow(hwnd);
             }
             0
         }
         WM_DESTROY => {
-            remove_tray_icon(hwnd);
+            remove_tray_icon(hwnd, st);
             unsafe {
                 PostQuitMessage(0);
             }

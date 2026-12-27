@@ -6,7 +6,7 @@
       "displayName": "Process Utilities",
       "shortName": "Process",
       "description": "Inspect running processes, threads, DLLs, handles, memory maps, and remote execution.",
-      "glyph": "\uE9D9"
+      "glyph": "\uE950"
     },
     {
       "key": "filedisk",
@@ -56,7 +56,7 @@
       "howToUse": "Run with -u -w to find writable resources or -c * to inspect service permissions.",
       "docsSlug": "accesschk",
       "requiresAdminRecommended": false,
-      "fallbackGlyph": "\uEA18",
+      "fallbackGlyph": "\uE72E",
       "presets": [
         {
           "label": "Service Permissions (-c)",
@@ -119,7 +119,7 @@
     },
     {
       "id": "adrestore",
-      "displayName": "adrestore",
+      "displayName": "ADRestore",
       "isGui": false,
       "skipEula": false,
       "category": "networking",
@@ -328,7 +328,7 @@
     },
     {
       "id": "ctrl2cap",
-      "displayName": "ctrl2cap",
+      "displayName": "Ctrl2cap",
       "isGui": false,
       "skipEula": false,
       "category": "misc",
@@ -361,6 +361,36 @@
       "presets": []
     },
     {
+      "id": "dbgviewcli",
+      "displayName": "DebugView CLI",
+      "isGui": false,
+      "skipEula": false,
+      "category": "misc",
+      "shortDescription": "Print Win32 and kernel debug output in a console, with filters and limits.",
+      "longDescription": "Dbgviewcli prints OutputDebugString and kernel debug output as text, CSV, or XML. It can filter by text, process, or PID, write a log file, and stop after a time, a number of lines, or a matching message.",
+      "howToUse": "Add --duration or --max-lines so the capture stops by itself. Kernel capture (-k) needs administrator rights.",
+      "docsSlug": "debugview",
+      "requiresAdminRecommended": false,
+      "fallbackGlyph": "\uE74C",
+      "presets": [
+        {
+          "label": "Capture 30 Seconds",
+          "arguments": "--duration 30",
+          "description": "Print Win32 debug output for 30 seconds"
+        },
+        {
+          "label": "Boot Logging Status",
+          "arguments": "--boot-status",
+          "description": "Show if kernel debug logging at startup is on"
+        },
+        {
+          "label": "Help",
+          "arguments": "-?",
+          "description": "Show DebugView CLI options"
+        }
+      ]
+    },
+    {
       "id": "Desktops",
       "displayName": "Desktops",
       "isGui": true,
@@ -390,7 +420,7 @@
     },
     {
       "id": "diskext",
-      "displayName": "diskext",
+      "displayName": "DiskExt",
       "isGui": false,
       "skipEula": false,
       "category": "filedisk",
@@ -860,7 +890,7 @@
       "howToUse": "Launch directly or elevated to inspect system/service processes. Press Ctrl+F inside Process Explorer to search for locked files or loaded DLLs.",
       "docsSlug": "process-explorer",
       "requiresAdminRecommended": false,
-      "fallbackGlyph": "\uE9D9",
+      "fallbackGlyph": "\uE950",
       "presets": [
         {
           "label": "Default GUI",
@@ -890,7 +920,7 @@
       "howToUse": "Requires Administrator privileges to load its kernel filter driver. Press Ctrl+E to pause/resume capture and Ctrl+L to edit filters.",
       "docsSlug": "procmon",
       "requiresAdminRecommended": true,
-      "fallbackGlyph": "\uE9D9",
+      "fallbackGlyph": "\uE950",
       "presets": [
         {
           "label": "Default Capture",
@@ -906,6 +936,31 @@
           "label": "Minimized Capture",
           "arguments": "/Minimized",
           "description": "Start capturing minimized to tray"
+        }
+      ]
+    },
+    {
+      "id": "procmonc",
+      "displayName": "Process Monitor CLI",
+      "isGui": false,
+      "skipEula": true,
+      "category": "process",
+      "shortDescription": "Capture and query Process Monitor recordings from the command line.",
+      "longDescription": "Procmonc records file system, Registry, network, and process activity for a set time, and reads, filters, summarizes, and exports saved PML recordings. It returns JSON unless you add --format text.",
+      "howToUse": "Reading a saved recording needs no driver. A capture needs administrator rights, an output file, a duration, and --accept-eula.",
+      "docsSlug": "procmon",
+      "requiresAdminRecommended": true,
+      "fallbackGlyph": "\uE950",
+      "presets": [
+        {
+          "label": "System Info",
+          "arguments": "system info --format text",
+          "description": "Inspect this computer without a capture"
+        },
+        {
+          "label": "Help",
+          "arguments": "--help",
+          "description": "Show Process Monitor CLI options"
         }
       ]
     },
@@ -1512,7 +1567,7 @@
       "howToUse": "Requires Administrator privileges. Use -c to inspect current Sysmon configuration if installed.",
       "docsSlug": "sysmon",
       "requiresAdminRecommended": true,
-      "fallbackGlyph": "\uE9D9",
+      "fallbackGlyph": "\uE72E",
       "presets": [
         {
           "label": "Show Config (-c)",
@@ -1606,7 +1661,7 @@
       "howToUse": "Launch VMMap and select any running process (or start a new process) to inspect its virtual memory map.",
       "docsSlug": "vmmap",
       "requiresAdminRecommended": false,
-      "fallbackGlyph": "\uE9D9",
+      "fallbackGlyph": "\uE950",
       "presets": [
         {
           "label": "Open GUI",

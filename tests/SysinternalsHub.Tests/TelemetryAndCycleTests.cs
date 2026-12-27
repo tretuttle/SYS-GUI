@@ -5,7 +5,6 @@ using System.ComponentModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.UI.Xaml;
 using SysinternalsHub.Services;
 using Xunit;
 
@@ -183,6 +182,77 @@ public sealed class TelemetryAndCycleTests
     }
 
     [Fact]
+    public async Task ParentPid_MatchesAWalkToTheRootInRandomForests()
+    {
+        MockPipeConnection? activeConn = null;
+        var connReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var server = new MockRunnerPipeServer(async (conn, ct) =>
+        {
+            var hello = await conn.ReadRequestAsync(ct);
+            if (hello is null) return;
+            await conn.SendOkAsync(hello.Id, MockRunnerPipeServer.DefaultHelloPayload(), ct);
+            activeConn = conn;
+            connReady.TrySetResult(true);
+            while (await conn.ReadRequestAsync(ct) is { } req)
+            {
+                await conn.SendOkAsync(req.Id, new { }, ct);
+            }
+        });
+
+        using var client = new RunnerClient(server.PipeName, server.ServerPid);
+        var helloReply = await client.ConnectAndHelloAsync();
+        await connReady.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        using var store = new SysinternalsMonitorStore(client, helloReply.Hardware);
+
+        const int missingPid = 9999;
+        var random = new Random(64);
+        int[] pids = [.. Enumerable.Range(1, 300)];
+        for (int forest = 0; forest < 200; forest++)
+        {
+            random.Shuffle(pids);
+            var parents = new Dictionary<int, int?>();
+            for (int i = 0; i < pids.Length; i++)
+            {
+                parents[pids[i]] = i switch
+                {
+                    0 => pids[0],
+                    1 => pids[2],
+                    2 => pids[1],
+                    3 => null,
+                    4 => missingPid,
+                    < 90 => pids[i - 1], // a chain longer than the limit of 64
+                    _ => pids[random.Next(i)] // a branch, or a stem into a cycle
+                };
+            }
+            for (int i = 0; i < 5; i++)
+            {
+                parents[pids[random.Next(90, pids.Length)]] = pids[random.Next(pids.Length)]; // may close a longer cycle
+            }
+
+            await SendProcessesAndWaitAsync(activeConn!, store, new RunnerMonitorProcessesEvent
+            {
+                Rows = [.. parents.OrderBy(row => row.Key).Select(row => MakeProc(row.Key, 1, row.Value, "p"))]
+            });
+
+            Assert.Equal(
+                parents.Keys.Order().Select(pid => (pid, WalkToRoot(pid, parents))),
+                store.Processes.OrderBy(row => row.Pid).Select(row => (row.Pid, row.ParentPid)));
+        }
+
+        static int? WalkToRoot(int pid, Dictionary<int, int?> parents)
+        {
+            var chain = new HashSet<int> { pid };
+            int? next = parents[pid];
+            while (next is int ancestor && parents.TryGetValue(ancestor, out next))
+            {
+                if (!chain.Add(ancestor) || chain.Count > 64) return null;
+            }
+            return chain.Count > 1 ? parents[pid] : null;
+        }
+    }
+
+    [Fact]
     public async Task NullRamLateArrival_ProducesZeroFabricatedHistoryPoints()
     {
         MockPipeConnection? activeConn = null;
@@ -218,7 +288,6 @@ public sealed class TelemetryAndCycleTests
         Assert.Empty(store.TimeLabels);
         Assert.Empty(store.CpuHistory);
         Assert.Empty(store.PrivateMemoryHistory);
-        Assert.False(store.HasPrivateMemoryPercentHistory);
 
         await SendProcessesAndWaitAsync(activeConn!, store, new RunnerMonitorProcessesEvent
         {
@@ -234,7 +303,6 @@ public sealed class TelemetryAndCycleTests
         Assert.Single(store.PrivateMemoryHistory);
         Assert.Equal(11.5, store.CpuHistory[0]);
         Assert.True(double.IsNaN(store.PrivateMemoryHistory[0]));
-        Assert.False(store.HasPrivateMemoryPercentHistory);
 
         await SendProcessesAndWaitAsync(activeConn!, store, new RunnerMonitorProcessesEvent
         {
@@ -250,7 +318,6 @@ public sealed class TelemetryAndCycleTests
         Assert.Equal(2, store.PrivateMemoryHistory.Count);
         Assert.True(double.IsNaN(store.PrivateMemoryHistory[0]), "Early sample must remain NaN when RAM arrives late.");
         Assert.Equal(40.0, store.PrivateMemoryHistory[1]);
-        Assert.True(store.HasPrivateMemoryPercentHistory);
         Assert.Equal(32.0, store.PhysicalMemoryGb);
     }
 
@@ -401,7 +468,7 @@ public sealed class TelemetryAndCycleTests
     }
 
     [Fact]
-    public async Task PersistentChartSeries_MutateInPlaceAcross35Ticks_CapAt30_AndSkipUnchangedTop5()
+    public async Task PersistentChartSeries_MutateInPlaceAcross35Ticks_CapAt30()
     {
         MockPipeConnection? activeConn = null;
         var connReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -427,20 +494,6 @@ public sealed class TelemetryAndCycleTests
         var initialTimeLabels = store.TimeLabels;
         var initialCpuHistory = store.CpuHistory;
         var initialPrivateMemHistory = store.PrivateMemoryHistory;
-        var initialTopNames = store.TopProcessNames;
-        var initialTopMb = store.TopProcessMemoryMb;
-
-        int topNamesChanges = 0;
-        int topMbChanges = 0;
-        store.TopProcessNames.CollectionChanged += (_, _) => topNamesChanges++;
-        store.TopProcessMemoryMb.CollectionChanged += (_, _) => topMbChanges++;
-
-        var steadyTop5 = new List<RunnerMemoryBarDto>
-        {
-            new() { Label = "msedge", ValueMb = 1200.0 },
-            new() { Label = "devenv", ValueMb = 950.5 },
-            new() { Label = "svchost", ValueMb = 420.0 }
-        };
 
         for (int i = 1; i <= 35; i++)
         {
@@ -451,15 +504,12 @@ public sealed class TelemetryAndCycleTests
                 TotalPrivateGb = 10.0 + i * 0.1,
                 PrivateMemoryPercent = 30.0 + i * 0.5,
                 PhysicalMemoryGb = 32.0,
-                TopPrivateConsumers = steadyTop5,
                 Rows = new List<RunnerProcessRowDto> { MakeProc(1, 1, null, "sys") }
             });
 
             Assert.Same(initialTimeLabels, store.TimeLabels);
             Assert.Same(initialCpuHistory, store.CpuHistory);
             Assert.Same(initialPrivateMemHistory, store.PrivateMemoryHistory);
-            Assert.Same(initialTopNames, store.TopProcessNames);
-            Assert.Same(initialTopMb, store.TopProcessMemoryMb);
         }
 
         Assert.Equal(30, store.TimeLabels.Count);
@@ -469,17 +519,6 @@ public sealed class TelemetryAndCycleTests
         Assert.Equal("10:00:35", store.TimeLabels[^1]);
         Assert.Equal(6 * 1.5, store.CpuHistory[0]);
         Assert.Equal(35 * 1.5, store.CpuHistory[^1]);
-
-        Assert.Equal(3, topNamesChanges);
-        Assert.Equal(3, topMbChanges);
-        Assert.Equal(new[] { "msedge", "devenv", "svchost" }, store.TopProcessNames);
-        Assert.Equal(new[] { 1200.0, 950.5, 420.0 }, store.TopProcessMemoryMb);
-
-        store.ScratchpadInkTheme = ElementTheme.Dark;
-        store.ScratchpadInkBytes = new byte[] { 1, 2, 3, 4 };
-        Assert.Equal(ElementTheme.Dark, store.ScratchpadInkTheme);
-        Assert.Equal(new byte[] { 1, 2, 3, 4 }, store.ScratchpadInkBytes);
-        Assert.True(store.GetSectionStatus(MonitorSection.Scratchpad).HasToolsAvailable);
     }
 
     [Fact]
@@ -517,7 +556,6 @@ public sealed class TelemetryAndCycleTests
         Assert.False(store.GetSectionStatus(MonitorSection.Connections).HasToolsAvailable);
         Assert.Equal("eula_required", store.GetSectionStatus(MonitorSection.Connections).State);
         Assert.True(store.GetSectionStatus(MonitorSection.Processes).HasToolsAvailable);
-        Assert.True(store.GetSectionStatus(MonitorSection.Scratchpad).HasToolsAvailable);
 
         await activeConn.SendEventAsync("monitor.endpoints", new RunnerMonitorEndpointsEvent
         {
@@ -562,6 +600,8 @@ public sealed class TelemetryAndCycleTests
         var firstAttachDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var failFirstSectionArrived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseFailedSection = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var newerIntentArrived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseNewerIntent = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await using var server = new MockRunnerPipeServer(async (conn, ct) =>
         {
@@ -576,7 +616,17 @@ public sealed class TelemetryAndCycleTests
                     string? sec = req.Data.TryGetProperty("section", out var sEl) && sEl.ValueKind == System.Text.Json.JsonValueKind.String
                         ? sEl.GetString()
                         : null;
-                    if (sec == "processes")
+                    bool paused = req.Data.TryGetProperty("paused", out var pEl) && pEl.ValueKind == System.Text.Json.JsonValueKind.True;
+                    if (sec == "processes" && paused)
+                    {
+                        newerIntentArrived.TrySetResult(true);
+                        _ = Task.Run(async () =>
+                        {
+                            await releaseNewerIntent.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                            await conn.SendOkAsync(req.Id, new { }, ct);
+                        }, ct);
+                    }
+                    else if (sec == "processes")
                     {
                         await conn.SendOkAsync(req.Id, new { }, ct);
                         firstAttachDone.TrySetResult(true);
@@ -612,15 +662,21 @@ public sealed class TelemetryAndCycleTests
         var staleConnectionsTask = store.SetActiveSectionAsync(MonitorSection.Connections);
         await failFirstSectionArrived.Task.WaitAsync(TimeSpan.FromSeconds(3));
 
-        bool scratchpadOk = await store.SetActiveSectionAsync(MonitorSection.Scratchpad);
-        Assert.True(scratchpadOk);
-        Assert.Equal(MonitorSection.Scratchpad, store.ActiveSection);
+        Assert.True(await store.SetActiveSectionAsync(MonitorSection.Processes).WaitAsync(TimeSpan.FromSeconds(3)));
+        var newerPause = store.SetPausedAsync(true);
+        await newerIntentArrived.Task.WaitAsync(TimeSpan.FromSeconds(3));
 
         releaseFailedSection.TrySetResult(true);
         bool connectionsOk = await staleConnectionsTask.WaitAsync(TimeSpan.FromSeconds(3));
         Assert.False(connectionsOk);
-        Assert.Equal(MonitorSection.Scratchpad, store.ActiveSection);
-        Assert.Equal(MonitorSubscriptionState.Idle, store.SubscriptionState);
+        Assert.Equal(MonitorSection.Processes, store.ActiveSection);
+        Assert.True(store.IsPaused);
+
+        releaseNewerIntent.TrySetResult(true);
+        Assert.True(await newerPause.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.Equal(MonitorSection.Processes, store.ActiveSection);
+        Assert.True(store.IsPaused);
+        Assert.Equal(MonitorSubscriptionState.Paused, store.SubscriptionState);
     }
 
     [Fact]
@@ -787,11 +843,10 @@ public sealed class TelemetryAndCycleTests
         Assert.NotSame(row30Gen1, store.Processes[5]);
         Assert.Equal(2u, store.Processes[5].Generation);
 
-        // TableViewSource stays on its O(1) incremental OnVectorChanged path only if Reset/Move are never emitted
         Assert.NotEmpty(actions);
         Assert.All(actions, a => Assert.True(
             a is NotifyCollectionChangedAction.Add or NotifyCollectionChangedAction.Remove,
-            $"Unexpected CollectionChanged action '{a}' (Reset/Move trigger native TableViewSource rebuild)."));
+            $"Unexpected CollectionChanged action '{a}'. A Reset or Move rebuilds every row of a bound table."));
     }
 
     [Fact]
@@ -1086,6 +1141,133 @@ public sealed class TelemetryAndCycleTests
     }
 
     [Fact]
+    public async Task StatusEvent_RaisesTelemetryUpdatedUnlessItRepeatsOk()
+    {
+        MockPipeConnection? activeConn = null;
+        var connReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var server = new MockRunnerPipeServer(async (conn, ct) =>
+        {
+            var hello = await conn.ReadRequestAsync(ct);
+            if (hello is null) return;
+            await conn.SendOkAsync(hello.Id, MockRunnerPipeServer.DefaultHelloPayload(), ct);
+            activeConn = conn;
+            connReady.TrySetResult(true);
+            while (await conn.ReadRequestAsync(ct) is { } req)
+            {
+                await conn.SendOkAsync(req.Id, new { }, ct);
+            }
+        });
+
+        using var client = new RunnerClient(server.PipeName, server.ServerPid);
+        var helloReply = await client.ConnectAndHelloAsync();
+        await connReady.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        using var store = new SysinternalsMonitorStore(client, helloReply.Hardware);
+        int raised = 0;
+        MonitorSection watched = MonitorSection.Processes;
+        SectionMonitorStatus statusAtEvent = default;
+        store.TelemetryUpdated += (_, _) =>
+        {
+            raised++;
+            statusAtEvent = store.GetSectionStatus(watched);
+        };
+
+        (MonitorSection Section, string State, string Message, int Raises)[] steps =
+        [
+            (MonitorSection.Processes, "ok", "", 0),
+            (MonitorSection.Processes, "error", "pslist failed", 1),
+            (MonitorSection.Processes, "error", "pslist failed", 1),
+            (MonitorSection.Processes, "error", "pslist timed out", 1),
+            (MonitorSection.Connections, "error", "pslist timed out", 1),
+            (MonitorSection.Connections, "error", "pslist timed out", 1),
+            (MonitorSection.Processes, "ok", "", 1),
+            (MonitorSection.Processes, "ok", "", 0),
+            (MonitorSection.Processes, "missing_tool", "pslist is missing", 1),
+            (MonitorSection.Processes, "missing_tool", "pslist is missing", 1),
+            (MonitorSection.Processes, "eula_required", "accept the EULA", 1),
+            (MonitorSection.Processes, "eula_required", "accept the EULA", 1),
+            (MonitorSection.Processes, "paused", "Live Monitor paused.", 1),
+            (MonitorSection.Processes, "paused", "Live Monitor paused.", 1),
+            (MonitorSection.Connections, "ok", "", 1)
+        ];
+        for (int i = 0; i < steps.Length; i++)
+        {
+            var (section, state, message, raises) = steps[i];
+            raised = 0;
+            watched = section;
+            await activeConn!.SendEventAsync("monitor.status", new RunnerMonitorStatusEvent
+            {
+                State = state,
+                Section = section == MonitorSection.Processes ? "processes" : "connections",
+                Message = message
+            });
+            await MockRunnerPipeServer.FlushEventsBarrierAsync(client);
+            Assert.Equal((i, raises), (i, raised));
+            if (raises == 1)
+            {
+                // A handler must already find the status that the event announces.
+                Assert.Equal((i, new SectionMonitorStatus(state is "ok" or "paused", state, message)), (i, statusAtEvent));
+            }
+        }
+
+        raised = 0;
+        for (int tick = 0; tick < 3; tick++)
+        {
+            await activeConn!.SendEventAsync("monitor.status", new RunnerMonitorStatusEvent { State = "ok", Section = "connections" });
+            await activeConn.SendEventAsync("monitor.endpoints", new RunnerMonitorEndpointsEvent());
+        }
+        await MockRunnerPipeServer.FlushEventsBarrierAsync(client);
+        Assert.Equal(3, raised);
+    }
+
+    [Fact]
+    public async Task RepeatedFatalStatus_RaisesTelemetryUpdatedWhenItClearsThePausedRefresh()
+    {
+        MockPipeConnection? activeConn = null;
+        var connReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var server = new MockRunnerPipeServer(async (conn, ct) =>
+        {
+            var hello = await conn.ReadRequestAsync(ct);
+            if (hello is null) return;
+            await conn.SendOkAsync(hello.Id, MockRunnerPipeServer.DefaultHelloPayload(), ct);
+            activeConn = conn;
+            connReady.TrySetResult(true);
+            while (await conn.ReadRequestAsync(ct) is { } req)
+            {
+                await conn.SendOkAsync(req.Id, new { }, ct);
+            }
+        });
+
+        using var client = new RunnerClient(server.PipeName, server.ServerPid);
+        var helloReply = await client.ConnectAndHelloAsync();
+        await connReady.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        using var store = new SysinternalsMonitorStore(client, helloReply.Hardware);
+        store.Attach();
+        Assert.True(await store.SetPausedAsync(true));
+
+        int raised = 0;
+        store.TelemetryUpdated += (_, _) => raised++;
+        for (int refresh = 1; refresh <= 2; refresh++)
+        {
+            Assert.True(await store.RefreshOnceAsync());
+            Assert.Equal(MonitorSubscriptionState.PausedRefreshing, store.SubscriptionState);
+
+            await activeConn!.SendEventAsync("monitor.status", new RunnerMonitorStatusEvent
+            {
+                State = "error",
+                Section = "processes",
+                Tool = "pslist",
+                Message = "pslist failed"
+            });
+            await MockRunnerPipeServer.FlushEventsBarrierAsync(client);
+
+            Assert.Equal(MonitorSubscriptionState.Paused, store.SubscriptionState);
+            Assert.Equal(refresh, raised);
+        }
+    }
+
+    [Fact]
     public async Task DoubleFailedSectionSwitchRollsBackToConfirmedState_AndDetachDuringReconnectStopsRunner()
     {
         var attachConfirmed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1120,7 +1302,7 @@ public sealed class TelemetryAndCycleTests
                             await conn.SendOkAsync(req.Id, new { }, ct);
                             attachConfirmed.TrySetResult(true);
                         }
-                        else if (sec == "connections")
+                        else if (sec == "connections" && !paused)
                         {
                             fail1Arrived.TrySetResult(true);
                             _ = Task.Run(async () =>
@@ -1129,7 +1311,7 @@ public sealed class TelemetryAndCycleTests
                                 await conn.SendErrorAsync(req.Id, "monitor_error", "fail 1", ct);
                             }, ct);
                         }
-                        else if (sec is null)
+                        else if (sec == "connections")
                         {
                             fail2Arrived.TrySetResult(true);
                             _ = Task.Run(async () =>
@@ -1181,16 +1363,18 @@ public sealed class TelemetryAndCycleTests
         var tFail1 = store.SetActiveSectionAsync(MonitorSection.Connections);
         await fail1Arrived.Task.WaitAsync(TimeSpan.FromSeconds(3));
 
-        var tFail2 = store.SetActiveSectionAsync(MonitorSection.Scratchpad);
+        var tFail2 = store.SetPausedAsync(true);
         await fail2Arrived.Task.WaitAsync(TimeSpan.FromSeconds(3));
 
         releaseFail1.TrySetResult(true);
         Assert.False(await tFail1.WaitAsync(TimeSpan.FromSeconds(3)));
-        Assert.Equal(MonitorSection.Scratchpad, store.ActiveSection);
+        Assert.Equal(MonitorSection.Connections, store.ActiveSection);
+        Assert.True(store.IsPaused);
 
         releaseFail2.TrySetResult(true);
         Assert.False(await tFail2.WaitAsync(TimeSpan.FromSeconds(3)));
         Assert.Equal(MonitorSection.Processes, store.ActiveSection);
+        Assert.False(store.IsPaused);
         Assert.Equal(MonitorSubscriptionState.Active, store.SubscriptionState);
 
         dropConn1.TrySetResult(true);

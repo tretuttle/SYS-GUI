@@ -1,4 +1,4 @@
-export const title = "RunnerClient Lifecycle (Pre-Fix 7d151d0 - Implicit Booleans)";
+export const title = "RunnerClient Lifecycle (Pre-Fix - Implicit Booleans)";
 
 export const colors = {
   startup: "blue",

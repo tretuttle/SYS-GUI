@@ -1,34 +1,52 @@
-use std::collections::HashMap;
-use std::ffi::c_void;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString, c_void};
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
+use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{
-    FALSE, GENERIC_READ, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, TRUE,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_SUCCESS, FALSE, GENERIC_READ, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
+    SetHandleInformation, TRUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile,
 };
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::IO::CancelSynchronousIo;
 use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegOpenKeyExW,
+    RegQueryValueExW,
+};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateEventW, CreateProcessW,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
     InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
     ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, SetEvent, TerminateProcess,
     UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
 };
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_ProgramData, FOLDERID_ProgramFilesCommon, FOLDERID_ProgramFilesCommonX64,
+    FOLDERID_ProgramFilesCommonX86, FOLDERID_ProgramFilesX64, SHGetKnownFolderPath,
+};
 
 use crate::decode::StreamDecoder;
-use crate::win32::{OwnedHandle, create_kill_on_close_job, terminate_job, to_wide};
+use crate::win32::{
+    OwnedHandle, RunnerIdentity, create_kill_on_close_job, from_wide_ptr, local_app_data_directory,
+    program_files_directory, program_files_x86_directory, system_directory, terminate_job, to_wide,
+    windows_directory,
+};
 
 const POST_EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const CANCEL_IO_GRACE: Duration = Duration::from_millis(250);
 const STREAM_BATCH_INTERVAL: Duration = Duration::from_millis(50);
 const STREAM_BATCH_BYTES: usize = 16 * 1024;
 const STREAM_CHANNEL_CAPACITY: usize = 256;
@@ -36,6 +54,7 @@ const STREAM_CHANNEL_CAPACITY: usize = 256;
 const ERROR_APPX_JOB_CONFLICT: u32 = 0xC007_0005;
 const APPX_RETRY_DELAY_MS: u32 = 50;
 const FALLBACK_SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
+const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC";
 
 #[derive(Clone)]
 pub struct CancelSignal {
@@ -359,10 +378,25 @@ impl Supervisor {
         terminate_job(&self.cli_root, 1);
     }
 
+    /// Queries the elevation itself. A caller that passed a wrong one could give an elevated UI the
+    /// variables that `elevated_environment_block` drops or replaces.
     pub fn spawn_ui(&self, exe_path: &Path, args: &str) -> Result<SpawnedUiProcess, String> {
+        let runner_is_elevated = RunnerIdentity::current(None).map(|id| id.is_elevated);
+        self.spawn_ui_with_elevation(exe_path, args, runner_is_elevated)
+    }
+
+    fn spawn_ui_with_elevation(
+        &self,
+        exe_path: &Path,
+        args: &str,
+        runner_is_elevated: Result<bool, String>,
+    ) -> Result<SpawnedUiProcess, String> {
         let cmdline = build_command_line(exe_path, args);
         let mut cmd_w = to_wide(&cmdline);
         let cwd_w = exe_path.parent().map(|p| to_wide(p.as_os_str()));
+        // Dropping/replacing untrusted variables is the safe side when the query failed.
+        let runner_is_elevated = runner_is_elevated.unwrap_or(true);
+        let env_block = elevated_environment_block(runner_is_elevated, std::env::vars_os());
 
         let mut attr_list = ProcThreadAttrList::new(1)?;
         let mut jobs = [self.ui_job.raw()];
@@ -372,6 +406,14 @@ impl Supervisor {
         si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
         si.lpAttributeList = attr_list.as_raw();
 
+        let flags = EXTENDED_STARTUPINFO_PRESENT
+            | CREATE_NO_WINDOW
+            | if env_block.is_some() {
+                CREATE_UNICODE_ENVIRONMENT
+            } else {
+                0
+            };
+
         let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
         let ok = unsafe {
             CreateProcessW(
@@ -380,8 +422,8 @@ impl Supervisor {
                 ptr::null(),
                 ptr::null(),
                 FALSE,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
-                ptr::null(),
+                flags,
+                env_block.as_ref().map_or(ptr::null(), |b| b.as_ptr().cast::<c_void>()),
                 cwd_w.as_ref().map_or(ptr::null(), |v| v.as_ptr()),
                 &si.StartupInfo,
                 &mut pi,
@@ -519,29 +561,79 @@ fn run_capture_with_jobs(
     let (exit_code, timed_out, cancelled) =
         wait_for_child(&child.process, child.run_job.as_handle(), timeout, cancel);
 
-    let drain_deadline = Instant::now() + POST_EXIT_DRAIN_TIMEOUT;
-    let mut stdout = try_recv_until(&out_rx, drain_deadline);
-    let mut stderr = try_recv_until(&err_rx, drain_deadline);
-
-    drop(child.run_job);
-
-    if stdout.is_none() {
-        stdout = out_rx.recv_timeout(Duration::from_secs(2)).ok();
-    }
-    if stderr.is_none() {
-        stderr = err_rx.recv_timeout(Duration::from_secs(2)).ok();
-    }
-    let _ = out_thread.join();
-    let _ = err_thread.join();
+    let (stdout, stderr) = drain_capture_readers(
+        child.run_job,
+        out_rx,
+        err_rx,
+        out_thread,
+        err_thread,
+        POST_EXIT_DRAIN_TIMEOUT,
+    );
 
     Ok(CapturedOutput {
         exit_code,
-        stdout: stdout.unwrap_or_default(),
-        stderr: stderr.unwrap_or_default(),
+        stdout,
+        stderr,
         timed_out,
         cancelled: cancelled || cancel.is_cancelled(),
         duration_ms: start.elapsed().as_millis() as u64,
     })
+}
+
+fn drain_capture_readers<J>(
+    run_job: J,
+    out_rx: mpsc::Receiver<Vec<u8>>,
+    err_rx: mpsc::Receiver<Vec<u8>>,
+    out_thread: std::thread::JoinHandle<()>,
+    err_thread: std::thread::JoinHandle<()>,
+    drain_timeout: Duration,
+) -> (Vec<u8>, Vec<u8>) {
+    let drain_deadline = Instant::now() + drain_timeout;
+    let mut stdout = try_recv_until(&out_rx, drain_deadline);
+    let mut stderr = try_recv_until(&err_rx, drain_deadline);
+
+    drop(run_job);
+
+    if stdout.is_none() || stderr.is_none() {
+        let post_terminate_deadline = Instant::now() + drain_timeout;
+        if stdout.is_none() {
+            stdout = try_recv_until(&out_rx, post_terminate_deadline);
+        }
+        if stderr.is_none() {
+            stderr = try_recv_until(&err_rx, post_terminate_deadline);
+        }
+    }
+
+    // If Windows could not end a hung child (which still holds the pipe write end open),
+    // cancel the reader threads' blocking ReadFile instead of waiting forever in join().
+    if stdout.is_none() {
+        unsafe {
+            CancelSynchronousIo(out_thread.as_raw_handle() as HANDLE);
+        }
+    }
+    if stderr.is_none() {
+        unsafe {
+            CancelSynchronousIo(err_thread.as_raw_handle() as HANDLE);
+        }
+    }
+    if stdout.is_none() || stderr.is_none() {
+        let cancel_deadline = Instant::now() + CANCEL_IO_GRACE;
+        if stdout.is_none() {
+            stdout = try_recv_until(&out_rx, cancel_deadline);
+        }
+        if stderr.is_none() {
+            stderr = try_recv_until(&err_rx, cancel_deadline);
+        }
+    }
+
+    if stdout.is_some() {
+        let _ = out_thread.join();
+    }
+    if stderr.is_some() {
+        let _ = err_thread.join();
+    }
+
+    (stdout.unwrap_or_default(), stderr.unwrap_or_default())
 }
 
 pub fn run_streaming_with_root<F>(
@@ -704,12 +796,14 @@ where
     let (exit_code, timed_out, cancelled) =
         wait_for_child(&child.process, child.run_job.as_handle(), timeout, cancel);
 
-    let _ = batcher_done_rx.recv_timeout(POST_EXIT_DRAIN_TIMEOUT);
-    drop(child.run_job);
-
-    let _ = out_thread.join();
-    let _ = err_thread.join();
-    let _ = batcher_thread.join();
+    drain_streaming_readers(
+        child.run_job,
+        &batcher_done_rx,
+        out_thread,
+        err_thread,
+        batcher_thread,
+        POST_EXIT_DRAIN_TIMEOUT,
+    );
 
     Ok(StreamedResult {
         exit_code,
@@ -717,6 +811,35 @@ where
         cancelled: cancelled || cancel.is_cancelled(),
         duration_ms: start.elapsed().as_millis() as u64,
     })
+}
+
+fn drain_streaming_readers<J>(
+    run_job: J,
+    batcher_done_rx: &mpsc::Receiver<()>,
+    out_thread: std::thread::JoinHandle<()>,
+    err_thread: std::thread::JoinHandle<()>,
+    batcher_thread: std::thread::JoinHandle<()>,
+    drain_timeout: Duration,
+) -> bool {
+    let mut done = batcher_done_rx.recv_timeout(drain_timeout).is_ok();
+    drop(run_job);
+
+    if !done {
+        done = batcher_done_rx.recv_timeout(drain_timeout).is_ok();
+    }
+    if !done {
+        unsafe {
+            CancelSynchronousIo(out_thread.as_raw_handle() as HANDLE);
+            CancelSynchronousIo(err_thread.as_raw_handle() as HANDLE);
+        }
+        done = batcher_done_rx.recv_timeout(CANCEL_IO_GRACE).is_ok();
+    }
+    if done {
+        let _ = out_thread.join();
+        let _ = err_thread.join();
+        let _ = batcher_thread.join();
+    }
+    done
 }
 
 struct SpawnedHiddenChild {
@@ -759,6 +882,7 @@ fn create_suspended_primary_child(
     handle_list: &mut [HANDLE; 3],
     cmdline: &str,
     cwd_w: Option<&[u16]>,
+    env_block: Option<&[u16]>,
 ) -> Result<PrimarySpawnOutcome, String> {
     // Pass ONLY the shared `cli_root` job in `PROC_THREAD_ATTRIBUTE_JOB_LIST` so Windows Desktop
     // AppX container activation (`FinishPackageActivation` for Microsoft Store Sysinternals Suite)
@@ -784,6 +908,14 @@ fn create_suspended_primary_child(
         handle_list[2],
         primary_attr_list.as_raw(),
     );
+    let flags = CREATE_NO_WINDOW
+        | EXTENDED_STARTUPINFO_PRESENT
+        | CREATE_SUSPENDED
+        | if env_block.is_some() {
+            CREATE_UNICODE_ENVIRONMENT
+        } else {
+            0
+        };
     let mut cmd_w = to_wide(cmdline);
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     let ok = unsafe {
@@ -793,8 +925,8 @@ fn create_suspended_primary_child(
             ptr::null(),
             ptr::null(),
             TRUE, // bInheritHandles = TRUE (strictly restricted by PROC_THREAD_ATTRIBUTE_HANDLE_LIST)
-            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
-            ptr::null(),
+            flags,
+            env_block.map_or(ptr::null(), |b| b.as_ptr().cast::<c_void>()),
             cwd_w.map_or(ptr::null(), <[u16]>::as_ptr),
             &si.StartupInfo,
             &mut pi,
@@ -816,6 +948,7 @@ fn create_suspended_fallback_child(
     handle_list: &mut [HANDLE; 3],
     cmdline: &str,
     cwd_w: Option<&[u16]>,
+    env_block: Option<&[u16]>,
     exe_path: &Path,
     cancel: &CancelSignal,
 ) -> Result<Option<(PROCESS_INFORMATION, FallbackSpawnGuard)>, String> {
@@ -836,6 +969,14 @@ fn create_suspended_fallback_child(
         handle_list[2],
         fallback_attr_list.as_raw(),
     );
+    let flags = CREATE_NO_WINDOW
+        | EXTENDED_STARTUPINFO_PRESENT
+        | CREATE_SUSPENDED
+        | if env_block.is_some() {
+            CREATE_UNICODE_ENVIRONMENT
+        } else {
+            0
+        };
 
     let mut create_err: Option<u32> = None;
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
@@ -852,8 +993,8 @@ fn create_suspended_fallback_child(
                 ptr::null(),
                 ptr::null(),
                 TRUE, // bInheritHandles = TRUE (strictly restricted by HANDLE_LIST)
-                CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
-                ptr::null(),
+                flags,
+                env_block.map_or(ptr::null(), |b| b.as_ptr().cast::<c_void>()),
                 cwd_w.map_or(ptr::null(), <[u16]>::as_ptr),
                 &si.StartupInfo,
                 &mut pi,
@@ -1016,9 +1157,34 @@ fn spawn_hidden_child(
     cwd: Option<&Path>,
     cancel: &CancelSignal,
 ) -> Result<Option<SpawnedHiddenChild>, String> {
+    let runner_is_elevated = RunnerIdentity::current(None).map(|id| id.is_elevated);
+    spawn_hidden_child_with_elevation(
+        cli_root,
+        session_job,
+        exe_path,
+        args,
+        cwd,
+        cancel,
+        runner_is_elevated,
+    )
+}
+
+fn spawn_hidden_child_with_elevation(
+    cli_root: &OwnedHandle,
+    session_job: Option<&OwnedHandle>,
+    exe_path: &Path,
+    args: &str,
+    cwd: Option<&Path>,
+    cancel: &CancelSignal,
+    runner_is_elevated: Result<bool, String>,
+) -> Result<Option<SpawnedHiddenChild>, String> {
     if cancel.is_cancelled() {
         return Ok(None);
     }
+    let exe_path = &crate::trust::path_to_start(exe_path)?;
+
+    let runner_is_elevated = runner_is_elevated.unwrap_or(true);
+    let env_block = elevated_environment_block(runner_is_elevated, std::env::vars_os());
 
     let run_job = Arc::new(create_kill_on_close_job()?);
 
@@ -1044,6 +1210,7 @@ fn spawn_hidden_child(
         &mut handle_list,
         &cmdline,
         cwd_w.as_deref(),
+        env_block.as_deref(),
     )? {
         PrimarySpawnOutcome::Spawned(pi) => (pi, None),
         PrimarySpawnOutcome::AppxJobConflict => {
@@ -1052,6 +1219,7 @@ fn spawn_hidden_child(
                 &mut handle_list,
                 &cmdline,
                 cwd_w.as_deref(),
+                env_block.as_deref(),
                 exe_path,
                 cancel,
             )?
@@ -1207,6 +1375,368 @@ fn read_all_pipe(handle: &OwnedHandle, out: &mut Vec<u8>) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnvPattern {
+    Exact(&'static str),
+    Prefix(&'static str),
+}
+
+impl EnvPattern {
+    fn matches(self, name: &str) -> bool {
+        match self {
+            Self::Exact(exact) => name.eq_ignore_ascii_case(exact),
+            Self::Prefix(prefix) => name
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnvSource {
+    Inherited,
+    System,
+}
+
+struct AllowedEnvEntry {
+    pattern: EnvPattern,
+    source: EnvSource,
+}
+
+/// Single allowlist for every process an elevated Runner starts (UI, WinGet, and CLI tools).
+/// Any variable outside this table (including .NET/CLR runtime knobs and `_NT_SYMBOL_PATH`) is
+/// dropped; system-place variables are populated directly from Windows so `HKCU\Environment`
+/// cannot redirect them.
+const ELEVATED_ENV_ALLOWLIST: &[AllowedEnvEntry] = &[
+    AllowedEnvEntry { pattern: EnvPattern::Exact("SystemRoot"), source: EnvSource::System },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("windir"), source: EnvSource::System },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("SystemDrive"), source: EnvSource::System },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("ComSpec"), source: EnvSource::System },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("PATHEXT"), source: EnvSource::System },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("PATH"), source: EnvSource::System },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("OS"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("NUMBER_OF_PROCESSORS"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Prefix("PROCESSOR_"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Prefix("ProgramFiles"), source: EnvSource::System },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("ProgramW6432"), source: EnvSource::System },
+    AllowedEnvEntry { pattern: EnvPattern::Prefix("CommonProgramFiles"), source: EnvSource::System },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("CommonProgramW6432"), source: EnvSource::System },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("ProgramData"), source: EnvSource::System },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("ALLUSERSPROFILE"), source: EnvSource::System },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("PUBLIC"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("USERNAME"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("USERPROFILE"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Prefix("USERDOMAIN"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("HOMEDRIVE"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("HOMEPATH"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("LOCALAPPDATA"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("APPDATA"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("TEMP"), source: EnvSource::System },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("TMP"), source: EnvSource::System },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("COMPUTERNAME"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("LOGONSERVER"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("SESSIONNAME"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("SYSHUB_NO_ACTIVATE"), source: EnvSource::Inherited },
+    AllowedEnvEntry { pattern: EnvPattern::Exact("SYSHUB_HEADLESS_NO_ACTIVATE"), source: EnvSource::Inherited },
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemEnvValues {
+    pub system_root: PathBuf,
+    pub system_drive: String,
+    pub com_spec: PathBuf,
+    pub path_ext: String,
+    pub system_path: String,
+    pub program_files: Option<PathBuf>,
+    pub program_files_x86: Option<PathBuf>,
+    pub program_w6432: Option<PathBuf>,
+    pub common_program_files: Option<PathBuf>,
+    pub common_program_files_x86: Option<PathBuf>,
+    pub common_program_w6432: Option<PathBuf>,
+    pub program_data: Option<PathBuf>,
+    pub system_temp: Option<PathBuf>,
+}
+
+impl SystemEnvValues {
+    pub fn from_windows() -> Self {
+        let win_dir = windows_directory();
+        let sys_dir = system_directory();
+        let win_str = win_dir.to_string_lossy();
+        let system_drive = win_str
+            .get(..2)
+            .filter(|s| s.as_bytes().get(1) == Some(&b':'))
+            .unwrap_or("C:")
+            .to_string();
+
+        let mut path_parts = vec![
+            sys_dir.as_os_str().to_os_string(),
+            win_dir.as_os_str().to_os_string(),
+        ];
+        for extra in [sys_dir.join("Wbem"), sys_dir.join(r"WindowsPowerShell\v1.0")] {
+            if extra.is_dir() {
+                path_parts.push(extra.into_os_string());
+            }
+        }
+        let mut system_path = String::new();
+        for (i, part) in path_parts.into_iter().enumerate() {
+            if i > 0 {
+                system_path.push(';');
+            }
+            system_path.push_str(&part.to_string_lossy());
+        }
+
+        let path_ext = read_hklm_env_string("PATHEXT")
+            .filter(|v| !v.contains('%'))
+            .unwrap_or_else(|| DEFAULT_PATHEXT.to_string());
+
+        let program_files = program_files_directory();
+        let program_files_x86 = program_files_x86_directory();
+        let program_w6432 = known_folder_dir(&FOLDERID_ProgramFilesX64).or_else(|| program_files.clone());
+        let common_program_files = known_folder_dir(&FOLDERID_ProgramFilesCommon);
+        let common_program_files_x86 = known_folder_dir(&FOLDERID_ProgramFilesCommonX86);
+        let common_program_w6432 =
+            known_folder_dir(&FOLDERID_ProgramFilesCommonX64).or_else(|| common_program_files.clone());
+        let program_data = known_folder_dir(&FOLDERID_ProgramData);
+
+        let windows_system_temp = win_dir.join("SystemTemp");
+        let windows_temp = win_dir.join("Temp");
+        let system_temp = if windows_system_temp.is_dir() {
+            Some(windows_system_temp)
+        } else if windows_temp.is_dir() {
+            Some(windows_temp)
+        } else {
+            local_app_data_directory().map(|p| p.join("Temp"))
+        };
+
+        Self {
+            system_root: win_dir,
+            system_drive,
+            com_spec: sys_dir.join("cmd.exe"),
+            path_ext,
+            system_path,
+            program_files,
+            program_files_x86,
+            program_w6432,
+            common_program_files,
+            common_program_files_x86,
+            common_program_w6432,
+            program_data,
+            system_temp,
+        }
+    }
+
+    fn entries(&self) -> Vec<(OsString, OsString)> {
+        let mut out = Vec::with_capacity(16);
+        let push_path = |out: &mut Vec<(OsString, OsString)>, key: &str, val: Option<&Path>| {
+            if let Some(p) = val {
+                out.push((OsString::from(key), p.as_os_str().to_os_string()));
+            }
+        };
+        let push_str = |out: &mut Vec<(OsString, OsString)>, key: &str, val: &str| {
+            out.push((OsString::from(key), OsString::from(val)));
+        };
+
+        push_path(&mut out, "SystemRoot", Some(&self.system_root));
+        push_path(&mut out, "windir", Some(&self.system_root));
+        push_str(&mut out, "SystemDrive", &self.system_drive);
+        push_path(&mut out, "ComSpec", Some(&self.com_spec));
+        push_str(&mut out, "PATHEXT", &self.path_ext);
+        push_str(&mut out, "PATH", &self.system_path);
+        push_path(&mut out, "ProgramFiles", self.program_files.as_deref());
+        push_path(&mut out, "ProgramFiles(x86)", self.program_files_x86.as_deref());
+        push_path(&mut out, "ProgramW6432", self.program_w6432.as_deref());
+        push_path(&mut out, "CommonProgramFiles", self.common_program_files.as_deref());
+        push_path(
+            &mut out,
+            "CommonProgramFiles(x86)",
+            self.common_program_files_x86.as_deref(),
+        );
+        push_path(
+            &mut out,
+            "CommonProgramW6432",
+            self.common_program_w6432.as_deref(),
+        );
+        push_path(&mut out, "ProgramData", self.program_data.as_deref());
+        push_path(&mut out, "ALLUSERSPROFILE", self.program_data.as_deref());
+        push_path(&mut out, "TEMP", self.system_temp.as_deref());
+        push_path(&mut out, "TMP", self.system_temp.as_deref());
+        out
+    }
+}
+
+fn known_folder_dir(folder_id: &GUID) -> Option<PathBuf> {
+    let mut raw_ptr: *mut u16 = ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(folder_id, 0, ptr::null_mut(), &mut raw_ptr) };
+    if hr < 0 || raw_ptr.is_null() {
+        if !raw_ptr.is_null() {
+            unsafe {
+                CoTaskMemFree(raw_ptr.cast::<c_void>());
+            }
+        }
+        return None;
+    }
+    let path = unsafe { from_wide_ptr(raw_ptr) };
+    unsafe {
+        CoTaskMemFree(raw_ptr.cast::<c_void>());
+    }
+    if path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path))
+    }
+}
+
+fn read_hklm_env_string(value_name: &str) -> Option<String> {
+    let subkey_w = to_wide(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
+    let val_w = to_wide(value_name);
+    let mut hkey: HKEY = ptr::null_mut();
+    let st = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if st != ERROR_SUCCESS || hkey.is_null() {
+        return None;
+    }
+
+    let mut reg_type: u32 = 0;
+    let mut byte_len: u32 = 0;
+    let st = unsafe {
+        RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            ptr::null_mut(),
+            &mut reg_type,
+            ptr::null_mut(),
+            &mut byte_len,
+        )
+    };
+    if st != ERROR_SUCCESS || byte_len == 0 || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ) {
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        return None;
+    }
+
+    let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+    let mut actual_bytes = (buf.len() * 2) as u32;
+    let st = unsafe {
+        RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            ptr::null_mut(),
+            &mut reg_type,
+            buf.as_mut_ptr().cast::<u8>(),
+            &mut actual_bytes,
+        )
+    };
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    if st != ERROR_SUCCESS {
+        return None;
+    }
+
+    let u16_len = (actual_bytes as usize) / 2;
+    let slice = &buf[..u16_len.min(buf.len())];
+    let trimmed_len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    let s = OsString::from_wide(&slice[..trimmed_len])
+        .to_string_lossy()
+        .into_owned();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+/// Returns the allowlisted `(name, value)` pairs for an elevated Runner or child process.
+pub fn elevated_environment_pairs(
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
+    let sys = SystemEnvValues::from_windows();
+    elevated_environment_pairs_with_system(vars, &sys)
+}
+
+pub fn elevated_environment_pairs_with_system(
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+    sys: &SystemEnvValues,
+) -> Vec<(OsString, OsString)> {
+    let mut entries: Vec<(OsString, OsString)> = Vec::new();
+    let mut seen_upper: HashSet<String> = HashSet::new();
+
+    for (name, value) in sys.entries() {
+        let key = name.to_string_lossy().to_ascii_uppercase();
+        if seen_upper.insert(key) {
+            entries.push((name, value));
+        }
+    }
+
+    for (name, value) in vars {
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.is_empty() || name_str.contains('=') || name_str.contains('\0') {
+            continue;
+        }
+        let policy = ELEVATED_ENV_ALLOWLIST
+            .iter()
+            .find(|entry| entry.pattern.matches(name_str))
+            .map(|entry| entry.source);
+        if policy != Some(EnvSource::Inherited) {
+            continue;
+        }
+        let key = name_str.to_ascii_uppercase();
+        if seen_upper.insert(key) {
+            entries.push((name, value));
+        }
+    }
+
+    entries.sort_by(|(a, _), (b, _)| {
+        a.to_string_lossy()
+            .to_ascii_uppercase()
+            .cmp(&b.to_string_lossy().to_ascii_uppercase())
+    });
+    entries
+}
+
+/// Returns the `CreateProcessW` environment block for an elevated child, or `None` to inherit the
+/// Runner's when unelevated.
+pub fn elevated_environment_block(
+    runner_is_elevated: bool,
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Option<Vec<u16>> {
+    if !runner_is_elevated {
+        return None;
+    }
+    let sys = SystemEnvValues::from_windows();
+    elevated_environment_block_with_system(true, vars, &sys)
+}
+
+pub fn elevated_environment_block_with_system(
+    runner_is_elevated: bool,
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+    sys: &SystemEnvValues,
+) -> Option<Vec<u16>> {
+    if !runner_is_elevated {
+        return None;
+    }
+    let pairs = elevated_environment_pairs_with_system(vars, sys);
+    let mut block = Vec::new();
+    for (name, value) in pairs {
+        let mut entry = name;
+        entry.push("=");
+        entry.push(value);
+        block.extend(to_wide(&entry));
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    Some(block)
+}
+
+pub fn is_elevated_env_var_allowed(name: &OsStr) -> bool {
+    let Some(name_str) = name.to_str() else {
+        return false;
+    };
+    ELEVATED_ENV_ALLOWLIST
+        .iter()
+        .any(|entry| entry.pattern.matches(name_str))
+}
+
 fn build_command_line(exe_path: &Path, args: &str) -> String {
     let exe_str = exe_path.to_string_lossy();
     let trimmed = args.trim();
@@ -1303,5 +1833,264 @@ impl Drop for ProcThreadAttrList {
         unsafe {
             DeleteProcThreadAttributeList(self.as_raw());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launch::resolve_cmd_exe;
+    use crate::win32::is_current_process_elevated;
+
+    #[test]
+    fn spawned_ui_and_hidden_child_filter_environment_only_when_elevated() {
+        let vars = [
+            ("DOTNET_STARTUP_HOOKS", "planted-hook"),
+            ("CORECLR_PROFILER", "planted-profiler"),
+            ("COMPlus_Planted", "planted-knob"),
+            ("COR_ENABLE_PROFILING", "1"),
+            ("COR_PROFILER", "{planted}"),
+            ("ASPNETCORE_HOSTINGSTARTUPASSEMBLIES", "planted"),
+            ("_NT_SYMBOL_PATH", r"srv*C:\planted*https://evil.invalid"),
+            ("SYSHUB_UI_ENV_KEPT", "planted-unknown"),
+            ("SYSHUB_NO_ACTIVATE", "1"),
+        ];
+        for (name, value) in vars {
+            unsafe { std::env::set_var(name, value) };
+        }
+        let out = std::env::temp_dir().join(format!("syshub-ui-env-{}.txt", std::process::id()));
+        let cmd = resolve_cmd_exe();
+        let args = format!("/d /c set > \"{}\"", out.display());
+        let sup = Supervisor::new().unwrap();
+
+        let own_elevated = is_current_process_elevated();
+        let unelevated_count = vars.len() - 1;
+        for (case, elevation, expected_unallowed_count) in [
+            ("elevated", Some(Ok(true)), 0),
+            ("unelevated", Some(Ok(false)), unelevated_count),
+            ("failed query", Some(Err(String::new())), 0),
+            (
+                "own elevation",
+                None,
+                if own_elevated { 0 } else { unelevated_count },
+            ),
+        ] {
+            let ui = match elevation {
+                Some(elevation) => sup.spawn_ui_with_elevation(&cmd, &args, elevation),
+                None => sup.spawn_ui(&cmd, &args),
+            }
+            .unwrap();
+            let wait = unsafe { WaitForSingleObject(ui.process_handle.raw(), 10_000) };
+            assert_eq!(wait, WAIT_OBJECT_0);
+
+            let raw = std::fs::read(&out).unwrap();
+            std::fs::remove_file(&out).unwrap();
+            let env = String::from_utf8_lossy(&raw);
+            let planted: Vec<&str> = env
+                .lines()
+                .filter(|line| {
+                    let key = line.split('=').next().unwrap_or("");
+                    [
+                        "DOTNET_STARTUP_HOOKS",
+                        "CORECLR_PROFILER",
+                        "COMPlus_Planted",
+                        "COR_ENABLE_PROFILING",
+                        "COR_PROFILER",
+                        "ASPNETCORE_HOSTINGSTARTUPASSEMBLIES",
+                        "_NT_SYMBOL_PATH",
+                        "SYSHUB_UI_ENV_KEPT",
+                    ]
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(key))
+                })
+                .collect();
+            assert_eq!(planted.len(), expected_unallowed_count, "{case}: {planted:?}");
+            assert!(
+                env.lines().any(|line| line == "SYSHUB_NO_ACTIVATE=1"),
+                "{case}: allowlisted SYSHUB_NO_ACTIVATE did not reach the UI"
+            );
+            if matches!(case, "elevated" | "failed query") {
+                let expected_temp = if windows_directory().join("SystemTemp").is_dir() {
+                    windows_directory().join("SystemTemp")
+                } else {
+                    windows_directory().join("Temp")
+                };
+                let expected_temp_str = expected_temp.to_string_lossy();
+                assert!(
+                    env.lines()
+                        .any(|line| line.eq_ignore_ascii_case(&format!("TEMP={expected_temp_str}"))),
+                    "{case}: expected TEMP={expected_temp_str} in child env"
+                );
+                assert!(
+                    env.lines()
+                        .any(|line| line.eq_ignore_ascii_case(&format!("TMP={expected_temp_str}"))),
+                    "{case}: expected TMP={expected_temp_str} in child env"
+                );
+            }
+        }
+
+        let cancel = CancelSignal::new().unwrap();
+        for (case, elevation, expected_unallowed_count) in [
+            ("child elevated", Ok(true), 0),
+            ("child unelevated", Ok(false), unelevated_count),
+            ("child failed query", Err(String::new()), 0),
+        ] {
+            let child = spawn_hidden_child_with_elevation(
+                &sup.cli_root(),
+                None,
+                &cmd,
+                "/d /c set",
+                None,
+                &cancel,
+                elevation,
+            )
+            .unwrap()
+            .unwrap();
+            let mut buf = Vec::new();
+            read_all_pipe(&child.stdout_read, &mut buf);
+            let _ = wait_for_child(&child.process, child.run_job.as_handle(), None, &cancel);
+            let env = String::from_utf8_lossy(&buf);
+            let planted: Vec<&str> = env
+                .lines()
+                .filter(|line| {
+                    let key = line.split('=').next().unwrap_or("");
+                    [
+                        "DOTNET_STARTUP_HOOKS",
+                        "CORECLR_PROFILER",
+                        "COMPlus_Planted",
+                        "COR_ENABLE_PROFILING",
+                        "COR_PROFILER",
+                        "ASPNETCORE_HOSTINGSTARTUPASSEMBLIES",
+                        "_NT_SYMBOL_PATH",
+                        "SYSHUB_UI_ENV_KEPT",
+                    ]
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(key))
+                })
+                .collect();
+            assert_eq!(planted.len(), expected_unallowed_count, "{case}: {planted:?}");
+            assert!(
+                env.lines().any(|line| line == "SYSHUB_NO_ACTIVATE=1"),
+                "{case}: allowlisted SYSHUB_NO_ACTIVATE did not reach hidden child"
+            );
+        }
+
+        for (name, _) in vars {
+            unsafe { std::env::remove_var(name) };
+        }
+    }
+
+    #[test]
+    fn hung_child_pipes_are_cancelled_within_bounded_wait() {
+        use windows_sys::Win32::Storage::FileSystem::WriteFile;
+
+        let (out_read, out_write) = create_pipe_pair().unwrap();
+        let (err_read, err_write) = create_pipe_pair().unwrap();
+
+        let partial = b"partial stdout before hang\n";
+        let mut written: u32 = 0;
+        let ok = unsafe {
+            WriteFile(
+                out_write.raw(),
+                partial.as_ptr(),
+                partial.len() as u32,
+                &mut written,
+                ptr::null_mut(),
+            )
+        };
+        assert_ne!(ok, 0);
+
+        let (out_tx, out_rx) = mpsc::sync_channel::<Vec<u8>>(1);
+        let (err_tx, err_rx) = mpsc::sync_channel::<Vec<u8>>(1);
+        let out_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            read_all_pipe(&out_read, &mut buf);
+            let _ = out_tx.send(buf);
+        });
+        let err_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            read_all_pipe(&err_read, &mut buf);
+            let _ = err_tx.send(buf);
+        });
+
+        let started = Instant::now();
+        let (stdout, stderr) = drain_capture_readers(
+            (),
+            out_rx,
+            err_rx,
+            out_thread,
+            err_thread,
+            Duration::from_millis(60),
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "drain_capture_readers blocked too long: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(stdout, partial);
+        assert!(stderr.is_empty());
+        drop(out_write);
+        drop(err_write);
+
+        let (s_out_read, s_out_write) = create_pipe_pair().unwrap();
+        let (s_err_read, s_err_write) = create_pipe_pair().unwrap();
+        let ok = unsafe {
+            WriteFile(
+                s_out_write.raw(),
+                partial.as_ptr(),
+                partial.len() as u32,
+                &mut written,
+                ptr::null_mut(),
+            )
+        };
+        assert_ne!(ok, 0);
+
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let (msg_tx, msg_rx) = mpsc::sync_channel::<(OutputStream, Vec<u8>)>(8);
+        let msg_tx_out = msg_tx.clone();
+        let msg_tx_err = msg_tx;
+        let s_out_thread = std::thread::spawn(move || {
+            let mut buf = [0u8; 256];
+            loop {
+                let n = read_pipe_chunk(&s_out_read, &mut buf);
+                if n == 0 {
+                    break;
+                }
+                let _ = msg_tx_out.send((OutputStream::Stdout, buf[..n].to_vec()));
+            }
+        });
+        let s_err_thread = std::thread::spawn(move || {
+            let mut buf = [0u8; 256];
+            loop {
+                let n = read_pipe_chunk(&s_err_read, &mut buf);
+                if n == 0 {
+                    break;
+                }
+                let _ = msg_tx_err.send((OutputStream::Stderr, buf[..n].to_vec()));
+            }
+        });
+        let collected = Arc::new(Mutex::new(Vec::new()));
+        let collected_c = Arc::clone(&collected);
+        let batcher_thread = std::thread::spawn(move || {
+            while let Ok((_, chunk)) = msg_rx.recv() {
+                collected_c.lock().unwrap().extend_from_slice(&chunk);
+            }
+            let _ = done_tx.send(());
+        });
+
+        let started_stream = Instant::now();
+        let finished = drain_streaming_readers(
+            (),
+            &done_rx,
+            s_out_thread,
+            s_err_thread,
+            batcher_thread,
+            Duration::from_millis(60),
+        );
+        assert!(finished);
+        assert!(started_stream.elapsed() < Duration::from_secs(2));
+        assert_eq!(&*collected.lock().unwrap(), partial);
+        drop(s_out_write);
+        drop(s_err_write);
     }
 }

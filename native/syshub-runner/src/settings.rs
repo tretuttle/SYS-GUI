@@ -160,6 +160,15 @@ impl SettingsPatch {
 }
 
 impl HubSettings {
+    /// Defaults for a settings file that exists but cannot be used. The user may have turned
+    /// automatic EULA acceptance off in it.
+    fn failsafe_defaults() -> Self {
+        Self {
+            auto_accept_eula: false,
+            ..Self::default()
+        }
+    }
+
     pub fn apply_patch(&mut self, patch: &SettingsPatch) {
         if let Some(v) = &patch.theme {
             self.theme = v.clone();
@@ -273,6 +282,40 @@ impl SettingsStore {
         &self.settings_path
     }
 
+    pub fn reload(&mut self) -> Result<HubSettings, String> {
+        let Ok(trusted_root) = self.effective_trusted_root().map(|p| p.map(Path::to_path_buf))
+        else {
+            self.set_blocked_failsafe(SettingsLoadState::StartupReadBlocked);
+            return Ok(self.current.clone());
+        };
+        let trusted_ref = trusted_root.as_deref();
+        if check_existing_path_no_reparse(&self.settings_path, trusted_ref).is_err() {
+            self.set_blocked_failsafe(SettingsLoadState::StartupReadBlocked);
+            return Ok(self.current.clone());
+        }
+        if self.settings_path.exists() {
+            match self.read_file(&self.settings_path) {
+                Ok(fresh) => {
+                    self.current = fresh;
+                    self.load_state = SettingsLoadState::Clean;
+                }
+                Err(ReadSettingsError::Parse) => {
+                    quarantine_corrupt(&self.settings_path, trusted_ref);
+                    self.current = self.current_with_eula_off();
+                    let _ = save_settings_to(&self.settings_path, trusted_ref, &self.current);
+                }
+                Err(ReadSettingsError::Io) => {
+                    self.current = self.current_with_eula_off();
+                }
+            }
+            return Ok(self.current.clone());
+        }
+        if has_quarantined_file(&self.settings_path) {
+            self.current = self.current_with_eula_off();
+        }
+        Ok(self.current.clone())
+    }
+
     fn effective_trusted_root(&self) -> Result<Option<&Path>, String> {
         if self.require_trusted_root && self.trusted_root.is_none() {
             return Err(
@@ -284,10 +327,7 @@ impl SettingsStore {
     }
 
     fn set_blocked_failsafe(&mut self, state: SettingsLoadState) {
-        self.current = HubSettings {
-            auto_accept_eula: false,
-            ..Default::default()
-        };
+        self.current = HubSettings::failsafe_defaults();
         self.load_state = state;
     }
 
@@ -316,7 +356,7 @@ impl SettingsStore {
                 }
                 Err(ReadSettingsError::Parse) => {
                     quarantine_corrupt(&self.settings_path, trusted_root);
-                    self.current = HubSettings::default();
+                    self.current = HubSettings::failsafe_defaults();
                     let _ = self.save();
                     return;
                 }
@@ -325,6 +365,13 @@ impl SettingsStore {
                     return;
                 }
             }
+        }
+
+        // The quarantined file may have said `false`, so this is not a first start.
+        if has_quarantined_file(&self.settings_path) {
+            self.current = HubSettings::failsafe_defaults();
+            let _ = self.save();
+            return;
         }
 
         if let Some(legacy) = &self.legacy_path {
@@ -343,7 +390,11 @@ impl SettingsStore {
                         self.set_blocked_failsafe(SettingsLoadState::LegacyMigrationBlocked);
                         return;
                     }
-                    Err(ReadSettingsError::Parse) => {}
+                    Err(ReadSettingsError::Parse) => {
+                        self.current = HubSettings::failsafe_defaults();
+                        let _ = self.save();
+                        return;
+                    }
                 }
             }
         }
@@ -406,7 +457,7 @@ impl SettingsStore {
                 Ok(fresh) => Ok(fresh),
                 Err(ReadSettingsError::Parse) => {
                     quarantine_corrupt(&self.settings_path, trusted_root);
-                    Ok(self.current.clone())
+                    Ok(self.current_with_eula_off())
                 }
                 Err(ReadSettingsError::Io) => Err(
                     "Cannot read settings.json (file is locked or inaccessible); refusing to overwrite."
@@ -415,11 +466,11 @@ impl SettingsStore {
             };
         }
 
+        if has_quarantined_file(&self.settings_path) {
+            return Ok(self.current_with_eula_off());
+        }
+
         if self.load_state == SettingsLoadState::LegacyMigrationBlocked {
-            let failsafe_defaults = HubSettings {
-                auto_accept_eula: false,
-                ..Default::default()
-            };
             if let Some(legacy) = self.legacy_path.as_deref()
                 && legacy.exists()
             {
@@ -429,13 +480,20 @@ impl SettingsStore {
                         "Cannot migrate legacy settings.json (file is locked or inaccessible); refusing to overwrite with defaults."
                             .to_string(),
                     ),
-                    Err(ReadSettingsError::Parse) => Ok(failsafe_defaults),
+                    Err(ReadSettingsError::Parse) => Ok(HubSettings::failsafe_defaults()),
                 };
             }
-            return Ok(failsafe_defaults);
+            return Ok(HubSettings::failsafe_defaults());
         }
 
         Ok(self.current.clone())
+    }
+
+    fn current_with_eula_off(&self) -> HubSettings {
+        HubSettings {
+            auto_accept_eula: false,
+            ..self.current.clone()
+        }
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -469,12 +527,6 @@ fn parse_settings_lenient(raw: &str) -> Result<HubSettings, ()> {
         return Err(());
     };
 
-    let take_field = |m: &mut serde_json::Map<String, Value>, camel: &str, pascal: &str| {
-        let primary = m.remove(camel);
-        let legacy = m.remove(pascal);
-        primary.or(legacy)
-    };
-
     let take_string = |v: Option<Value>, fallback: fn() -> String| match v {
         Some(Value::String(s)) => s,
         _ => fallback(),
@@ -496,54 +548,32 @@ fn parse_settings_lenient(raw: &str) -> Result<HubSettings, ()> {
         _ => fallback(),
     };
 
-    let raw_theme = take_string(take_field(&mut map, "theme", "Theme"), default_theme);
+    let raw_theme = take_string(take_field(&mut map, "theme"), default_theme);
     let theme = if is_valid_theme(&raw_theme) {
         raw_theme
     } else {
         default_theme()
     };
-    let raw_backdrop = take_string(
-        take_field(&mut map, "backdrop", "Backdrop"),
-        default_backdrop,
-    );
+    let raw_backdrop = take_string(take_field(&mut map, "backdrop"), default_backdrop);
     let backdrop = if is_valid_backdrop(&raw_backdrop) {
         raw_backdrop
     } else {
         default_backdrop()
     };
-    let auto_accept_eula = take_bool(
-        take_field(&mut map, "autoAcceptEula", "AutoAcceptEula"),
-        true,
-    );
-    let default_run_elevated = take_bool(
-        take_field(&mut map, "defaultRunElevated", "DefaultRunElevated"),
-        false,
-    );
-    let prefer_windows_terminal = take_bool(
-        take_field(&mut map, "preferWindowsTerminal", "PreferWindowsTerminal"),
-        true,
-    );
-    let minimize_to_tray = take_bool(
-        take_field(&mut map, "minimizeToTray", "MinimizeToTray"),
-        false,
-    );
-    let raw_custom_dir = take_string(
-        take_field(&mut map, "customToolsDirectory", "CustomToolsDirectory"),
-        String::new,
-    );
+    // Any other value may be a hand edit that meant `false`, such as `"false"` or `0`.
+    let auto_accept_eula =
+        take_field(&mut map, "autoAcceptEula").is_none_or(|v| v == Value::Bool(true));
+    let default_run_elevated = take_bool(take_field(&mut map, "defaultRunElevated"), false);
+    let prefer_windows_terminal = take_bool(take_field(&mut map, "preferWindowsTerminal"), true);
+    let minimize_to_tray = take_bool(take_field(&mut map, "minimizeToTray"), false);
+    let raw_custom_dir = take_string(take_field(&mut map, "customToolsDirectory"), String::new);
     let custom_tools_directory = if raw_custom_dir.contains('\0') {
         String::new()
     } else {
         raw_custom_dir
     };
-    let pinned_tool_ids = take_string_vec(
-        take_field(&mut map, "pinnedToolIds", "PinnedToolIds"),
-        default_pinned,
-    );
-    let recent_tool_ids = take_string_vec(
-        take_field(&mut map, "recentToolIds", "RecentToolIds"),
-        Vec::new,
-    );
+    let pinned_tool_ids = take_string_vec(take_field(&mut map, "pinnedToolIds"), default_pinned);
+    let recent_tool_ids = take_string_vec(take_field(&mut map, "recentToolIds"), Vec::new);
 
     let extra: BTreeMap<String, Value> = map.into_iter().collect();
 
@@ -561,11 +591,37 @@ fn parse_settings_lenient(raw: &str) -> Result<HubSettings, ()> {
     })
 }
 
+/// The exact key wins. Between other spellings, a value that is not `true` wins, so that a typed
+/// `false` counts. All of them leave `map`, because the UI ignores letter case and could show the
+/// value of a spelling that stayed in `extra` instead of the one in use.
+fn take_field(map: &mut serde_json::Map<String, Value>, key: &str) -> Option<Value> {
+    let exact = map.remove(key);
+    let mut variant = None;
+    map.retain(|name, value| {
+        let is_variant = name.eq_ignore_ascii_case(key);
+        if is_variant && variant.as_ref().is_none_or(|v| *v == Value::Bool(true)) {
+            variant = Some(value.take());
+        }
+        !is_variant
+    });
+    exact.or(variant)
+}
+
+fn quarantine_path(settings_path: &Path) -> PathBuf {
+    settings_path.with_extension("json.bad")
+}
+
+/// `exists` alone misses a link whose target is gone.
+fn has_quarantined_file(settings_path: &Path) -> bool {
+    let bad_path = quarantine_path(settings_path);
+    bad_path.exists() || is_reparse_point(&bad_path)
+}
+
 fn quarantine_corrupt(path: &Path, trusted_root: Option<&Path>) {
     if check_existing_path_no_reparse(path, trusted_root).is_err() {
         return;
     }
-    let bad_path = path.with_extension("json.bad");
+    let bad_path = quarantine_path(path);
     let target = if !bad_path.exists() && !is_reparse_point(&bad_path) {
         bad_path
     } else {

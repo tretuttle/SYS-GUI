@@ -1,0 +1,71 @@
+diff --git a/native/syshub-runner/src/core.rs b/native/syshub-runner/src/core.rs
+index 10f176b..5ca2205 100644
+--- a/native/syshub-runner/src/core.rs
++++ b/native/syshub-runner/src/core.rs
+@@ -716,6 +716,7 @@ impl ActorState {
+ 
+     fn dispatch_request(&mut self, client_id: u64, env: InboundEnvelope) -> Option<ReplyEnvelope> {
+         let id = env.id;
++        crate::win32::planted_spin(std::time::Duration::from_micros(50));
+ 
+         if env.msg_type == "hello" {
+             return Some(self.handle_hello(client_id, id, env.data));
+@@ -1732,6 +1733,7 @@ impl ActorState {
+                     None,
+                     &cancel,
+                     move |stream, text| {
++                        crate::win32::planted_spin(std::time::Duration::from_micros(500));
+                         let next_seq = seq_cb.fetch_add(1, Ordering::Relaxed) + 1;
+                         if let Ok(frame) = encode_event(&EventEnvelope::new(
+                             "run.output",
+diff --git a/native/syshub-runner/src/discovery.rs b/native/syshub-runner/src/discovery.rs
+index d35a242..c3bed7f 100644
+--- a/native/syshub-runner/src/discovery.rs
++++ b/native/syshub-runner/src/discovery.rs
+@@ -143,6 +143,7 @@ pub fn discover_in_env(
+     is_elevated: bool,
+     env: &DiscoveryEnvironment,
+ ) -> DiscoverySnapshot {
++    crate::win32::planted_spin(std::time::Duration::from_millis(20));
+     let catalog = Catalog::global();
+     let wt_available = is_windows_terminal_installed(is_elevated);
+     let powertoys_installed = is_powertoys_installed();
+diff --git a/native/syshub-runner/src/monitor.rs b/native/syshub-runner/src/monitor.rs
+index 00f78e7..b38d39a 100644
+--- a/native/syshub-runner/src/monitor.rs
++++ b/native/syshub-runner/src/monitor.rs
+@@ -1079,6 +1079,7 @@ fn run_processes_sample(
+         };
+     }
+ 
++    crate::win32::planted_spin(std::time::Duration::from_millis(5));
+     let stats_text = decode_bytes(&stats_cap.stdout);
+     let stats = parse_pslist_stats(&stats_text);
+     if stats.is_empty() {
+@@ -1298,6 +1299,7 @@ fn run_connections_sample(
+         };
+     }
+ 
++    crate::win32::planted_spin(std::time::Duration::from_millis(5));
+     let text = decode_bytes(&cap.stdout);
+     let parsed = parse_tcpvcon_csv(&text);
+     let elapsed_ms = start.elapsed().as_millis() as u64;
+diff --git a/native/syshub-runner/src/win32.rs b/native/syshub-runner/src/win32.rs
+index fc1722d..b99ec02 100644
+--- a/native/syshub-runner/src/win32.rs
++++ b/native/syshub-runner/src/win32.rs
+@@ -51,6 +51,14 @@ use windows_sys::Win32::UI::Shell::{
+     FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath,
+ };
+ 
++/// Burns CPU for a known time. Exists only to prove that the benchmarks notice a change.
++pub fn planted_spin(duration: std::time::Duration) {
++    let start = std::time::Instant::now();
++    while start.elapsed() < duration {
++        std::hint::spin_loop();
++    }
++}
++
+ pub fn to_wide<S: AsRef<OsStr>>(s: S) -> Vec<u16> {
+     s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
+ }

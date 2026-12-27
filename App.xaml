@@ -3,35 +3,162 @@
     x:Class="SysinternalsHub.App"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:tabular="using:Microsoft.UI.Xaml.Controls.Tabular">
+    xmlns:tv="using:WinUI.TableView">
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
-                <tabular:TabularControlsResources />
             </ResourceDictionary.MergedDictionaries>
 
-            <Style x:Key="SubtleButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
-                <Setter Property="Background" Value="Transparent" />
-                <Setter Property="BorderBrush" Value="Transparent" />
-                <Setter Property="BorderThickness" Value="0" />
+            <Thickness x:Key="HubPagePadding">36,24,36,32</Thickness>
+            <Thickness x:Key="HubCardPadding">16</Thickness>
+
+            <x:Double x:Key="HubPageMaxWidth">1072</x:Double>
+            <x:Double x:Key="HubWidePageMaxWidth">1360</x:Double>
+
+            <x:Double x:Key="HubSectionSpacing">24</x:Double>
+            <x:Double x:Key="HubCardSpacing">12</x:Double>
+            <x:Double x:Key="HubItemSpacing">8</x:Double>
+
+            <x:Double x:Key="HubIconSize">16</x:Double>
+            <x:Double x:Key="HubToolIconSmallSize">20</x:Double>
+            <x:Double x:Key="HubToolIconSize">36</x:Double>
+
+            <Style x:Key="HubPageTitleTextBlockStyle" TargetType="TextBlock" BasedOn="{StaticResource TitleTextBlockStyle}">
+                <Setter Property="AutomationProperties.HeadingLevel" Value="Level1" />
+            </Style>
+
+            <Style x:Key="HubSectionTitleTextBlockStyle" TargetType="TextBlock" BasedOn="{StaticResource SubtitleTextBlockStyle}">
+                <Setter Property="AutomationProperties.HeadingLevel" Value="Level2" />
+            </Style>
+
+            <Style x:Key="HubCardTitleTextBlockStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+                <Setter Property="TextWrapping" Value="NoWrap" />
+            </Style>
+
+            <Style x:Key="HubCaptionTextBlockStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
             </Style>
 
             <Style x:Key="HubCardStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
                 <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
                 <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="8" />
-                <Setter Property="Padding" Value="16" />
+                <Setter Property="CornerRadius" Value="{ThemeResource OverlayCornerRadius}" />
+                <Setter Property="Padding" Value="{StaticResource HubCardPadding}" />
+            </Style>
+
+            <Style x:Key="HubCardButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="CornerRadius" Value="{ThemeResource OverlayCornerRadius}" />
+                <Setter Property="Padding" Value="{StaticResource HubCardPadding}" />
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="VerticalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            </Style>
+
+            <Style x:Key="HubGlyphPlateStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
             </Style>
 
             <Style x:Key="KeycapBadgeStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource ControlFillColorDefaultBrush}" />
                 <Setter Property="BorderBrush" Value="{ThemeResource ControlElevationBorderBrush}" />
                 <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="4" />
+                <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
                 <Setter Property="Padding" Value="8,3" />
                 <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+
+            <!-- The neutral text uses TextFillColorSecondaryBrush because SystemFillColorNeutralBrush reads 3.3:1 on this fill in Light, under the 4.5:1 minimum. -->
+            <Style x:Key="HubNeutralBadgeStyle" TargetType="ContentControl">
+                <Setter Property="Background" Value="{ThemeResource SystemFillColorNeutralBackgroundBrush}" />
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
+                <Setter Property="Padding" Value="8,2" />
+                <Setter Property="FontSize" Value="{StaticResource CaptionTextBlockFontSize}" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="HorizontalAlignment" Value="Left" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="IsTabStop" Value="False" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ContentControl">
+                            <ContentPresenter
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                Content="{TemplateBinding Content}"
+                                ContentTemplate="{TemplateBinding ContentTemplate}"
+                                Padding="{TemplateBinding Padding}" />
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="HubCautionBadgeStyle" TargetType="ContentControl" BasedOn="{StaticResource HubNeutralBadgeStyle}">
+                <Setter Property="Background" Value="{ThemeResource SystemFillColorCautionBackgroundBrush}" />
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}" />
+            </Style>
+
+            <Style x:Key="HubTableHeaderStyle" TargetType="tv:TableViewColumnHeader">
+                <Setter Property="IsTabStop" Value="True" />
+                <Setter Property="UseSystemFocusVisuals" Value="True" />
+            </Style>
+
+            <Style x:Key="HubTableNumberHeaderStyle" TargetType="tv:TableViewColumnHeader" BasedOn="{StaticResource HubTableHeaderStyle}">
+                <Setter Property="HorizontalContentAlignment" Value="Right" />
+            </Style>
+
+            <Style x:Key="HubTableViewStyle" TargetType="tv:TableView">
+                <Setter Property="AutoGenerateColumns" Value="False" />
+                <Setter Property="ColumnHeaderStyle" Value="{StaticResource HubTableHeaderStyle}" />
+                <Setter Property="IsReadOnly" Value="True" />
+                <Setter Property="SelectionMode" Value="Single" />
+                <Setter Property="SelectionUnit" Value="Row" />
+                <Setter Property="HeadersVisibility" Value="Columns" />
+                <Setter Property="CornerButtonMode" Value="None" />
+                <Setter Property="GridLinesVisibility" Value="Horizontal" />
+                <Setter Property="HeaderGridLinesVisibility" Value="Horizontal" />
+                <Setter Property="CanFilterColumns" Value="False" />
+                <Setter Property="CanGroupColumns" Value="False" />
+                <Setter Property="CanReorderColumns" Value="False" />
+                <Setter Property="CanPaste" Value="False" />
+                <Setter Property="ShowExportOptions" Value="False" />
+                <Setter Property="DefaultGroupState" Value="Expanded" />
+                <Setter Property="AreStickyGroupHeadersEnabled" Value="True" />
+                <Setter Property="HeaderRowMinHeight" Value="32" />
+                <Setter Property="RowMinHeight" Value="32" />
+            </Style>
+
+            <!-- A header pads its title by 12 on each side, so cells that line up with it do too. -->
+            <Style x:Key="HubTableTextStyle" TargetType="TextBlock">
+                <Setter Property="Margin" Value="12,0" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            </Style>
+
+            <Style x:Key="HubTableNumberStyle" TargetType="TextBlock" BasedOn="{StaticResource HubTableTextStyle}">
+                <Setter Property="HorizontalAlignment" Value="Right" />
+                <Setter Property="Typography.NumeralAlignment" Value="Tabular" />
+            </Style>
+
+            <ThemeShadow x:Key="HubOverlayShadow" />
+
+            <Style x:Key="HubToastStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SolidBackgroundFillColorQuarternaryBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource SurfaceStrokeColorFlyoutBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="{ThemeResource OverlayCornerRadius}" />
+                <Setter Property="Shadow" Value="{StaticResource HubOverlayShadow}" />
             </Style>
         </ResourceDictionary>
     </Application.Resources>

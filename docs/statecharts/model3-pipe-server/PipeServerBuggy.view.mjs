@@ -1,4 +1,4 @@
-export const title = "PipeServer Accept Loop (Pre-Fix 7d151d0 - Drop Before Create)";
+export const title = "PipeServer Accept Loop (Pre-Fix - Drop Before Create)";
 
 export const colors = {
   ready: "blue",

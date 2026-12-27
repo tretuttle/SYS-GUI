@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SysHub social preview</title>
+<style>
+    /* The right side is the logo at a larger size: four bars above a console. The real window stands in for the console.
+       Body text is 30px or larger, so it stays readable when a chat app shows the preview 400px wide. */
+    * { box-sizing: border-box; margin: 0; }
+    body {
+        width: 1280px; height: 640px; overflow: hidden; padding: 0 48px 0 72px;
+        display: grid; grid-template-columns: 452px 660px; justify-content: space-between;
+        background: linear-gradient(#192739, #111723); color: #f4f8fd;
+        font-family: Bahnschrift, "Segoe UI", sans-serif;
+    }
+    .words { padding: 72px 0; display: flex; flex-direction: column; }
+    .logo { width: 104px; height: 104px; }
+    h1 { margin: 30px 0 22px -4px; font-size: 124px; font-weight: 600; line-height: 1; letter-spacing: -.02em; }
+    .tagline { font-size: 46px; line-height: 1.16; }
+    .note { margin-top: auto; font-size: 30px; line-height: 1; color: #c9d6e6; }
+    .rack { display: grid; grid-template-columns: repeat(4, 132px); grid-template-rows: 202px auto; justify-content: space-between; row-gap: 28px; }
+    .bar { border-radius: 0 0 30px 30px; background: linear-gradient(var(--from), var(--to)); }
+    .window { grid-column: 1 / -1; align-self: start; overflow: hidden; border: 2px solid #3a4a62; border-radius: 18px; }
+    .window img { display: block; width: 100%; }
+</style>
+</head>
+<body>
+    <div class="words">
+        <img class="logo" src="{{LOGO}}" alt="" onerror="document.body.remove()">
+        <h1>SysHub</h1>
+        <p class="tagline">Find and run your Sysinternals tools from one window.</p>
+        <p class="note">Unofficial and open source</p>
+    </div>
+    <div class="rack">
+        <div class="bar" style="--from: #2eb3ef; --to: #0588ca"></div>
+        <div class="bar" style="--from: #569af7; --to: #2967ec"></div>
+        <div class="bar" style="--from: #2bc890; --to: #089a6c"></div>
+        <div class="bar" style="--from: #9f7df8; --to: #7f3fee"></div>
+        <div class="window"><img src="{{SCREENSHOT}}" alt="" onerror="document.body.remove()"></div>
+    </div>
+</body>
+</html>

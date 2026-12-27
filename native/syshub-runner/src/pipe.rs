@@ -519,17 +519,22 @@ fn accept_loop(
                     }
 
                     let mut client_pid: u32 = 0;
-                    unsafe {
-                        GetNamedPipeClientProcessId(pipe.raw(), &mut client_pid);
+                    let pid_ok =
+                        unsafe { GetNamedPipeClientProcessId(pipe.raw(), &mut client_pid) } != 0;
+                    if pid_ok && client_pid != 0 {
+                        let client_id = NEXT_CLIENT_ID.fetch_add(1, Ordering::Relaxed);
+                        spawn_client_io(
+                            client_id,
+                            client_pid,
+                            pipe,
+                            handshake_timeout,
+                            events_tx.clone(),
+                        );
+                    } else {
+                        unsafe {
+                            DisconnectNamedPipe(pipe.raw());
+                        }
                     }
-                    let client_id = NEXT_CLIENT_ID.fetch_add(1, Ordering::Relaxed);
-                    spawn_client_io(
-                        client_id,
-                        client_pid,
-                        pipe,
-                        handshake_timeout,
-                        events_tx.clone(),
-                    );
                 }
                 state = PipeAcceptState::Listening;
             }

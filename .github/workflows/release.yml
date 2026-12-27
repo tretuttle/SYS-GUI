@@ -1,4 +1,4 @@
-name: Build & Release SysHub (MSI + Burn Setup)
+name: Release
 
 on:
   push:
@@ -6,79 +6,145 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Release version (4-part, e.g. 1.0.0.0)'
+      tag:
+        description: 'Tag to rehearse, for example v1.0.0. A manual run builds the files and uploads nothing.'
         required: true
-        default: '1.0.0.0'
+        type: string
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name }}-${{ inputs.tag || github.ref_name }}
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  build-windows-x64:
+  build:
+    name: Build and test
     runs-on: windows-latest
+    timeout-minutes: 60
+    outputs:
+      artifact: ${{ steps.release.outputs.artifact }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          dotnet-version: '10.0.x'
+          persist-credentials: false
 
-      - name: Setup Rust stable toolchain (x86_64-pc-windows-msvc)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-
-      - name: Determine release version
-        id: ver
-        shell: pwsh
+      - name: Read the version and check the changelog
+        id: release
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $raw = "${{ inputs.version }}"
-          } else {
-            $raw = "${{ github.ref_name }}"
-          }
-          # Strip leading 'v' and any semver prerelease/build suffix (e.g. v1.0.0-beta.1+abc -> 1.0.0.0)
-          $core = ($raw.TrimStart('v', 'V') -split '[-+]')[0]
-          $parts = @($core.Split('.') | Where-Object { $_ -ne '' })
-          while ($parts.Count -lt 4) { $parts += '0' }
-          $v = ($parts[0..3] -join '.')
-          if ($v -notmatch '^\d+\.\d+\.\d+\.\d+$') {
-            throw "Derived Windows version '$v' from '$raw' is not a valid 4-part numeric version."
-          }
-          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host "Building version: $v (from $raw)"
+          $release = .\.github\scripts\Get-ReleaseInfo.ps1 -Tag $env:RELEASE_TAG
+          "version=$($release.Version)" >> $env:GITHUB_OUTPUT
+          "artifact=SysHub-x64-$($release.Version)" >> $env:GITHUB_OUTPUT
 
-      - name: Build Rust Runner, WinUI 3 frontend, WiX v5 MSI, and Burn Bootstrapper
-        shell: pwsh
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install stable Rust with clippy
+        run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+
+      - name: C# tests
+        run: dotnet test tests\SysinternalsHub.Tests\SysinternalsHub.Tests.csproj
+
+      - name: Build, test, and package
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: .\Scripts\Build-Release.ps1 -Version $env:VERSION
+
+      # Build-Release.ps1 stamps the client and the installers. SysHub.exe takes its version from syshub.rc.
+      - name: Check the version stamped into SysHub.exe
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
         run: |
-          .\Scripts\Build-Release.ps1 -Version "${{ steps.ver.outputs.version }}"
+          $stamped = (Get-Item publish\win-x64\SysHub.exe).VersionInfo.FileVersion
+          if ($stamped -ne $env:VERSION) {
+            throw "SysHub.exe is stamped $stamped, but this release is $env:VERSION. Update native\syshub-runner\resources\syshub.rc."
+          }
 
-      - name: Generate GitHub Artifact Build Provenance Attestation
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: |
-            dist/SysHubSetup-x64.exe
-            dist/SysHub-x64.msi
-            dist/SysHub-portable-x64.zip
+      - name: Build previous-version installers for upgrade testing
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: .\.github\scripts\New-PreviousInstallers.ps1 -Version $env:VERSION -OutDir "$env:RUNNER_TEMP\prev-dist"
 
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+      # The runner is a clean machine that is thrown away, so this is where both installers really run.
+      - name: Install, upgrade, repair, run, and remove SysHub with both installers
+        run: .\.github\scripts\Test-Installers.ps1 -PreviousDistDir "$env:RUNNER_TEMP\prev-dist"
+
+      # Nothing may leave the runner before this check, because its files go to the public.
+      - name: Check that the Windows App SDK may be redistributed
+        run: .\.github\scripts\Assert-Redistributable.ps1
+
+      # Any signed-in GitHub user can download an artifact from a public repository, so a manual run uploads none.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
         with:
-          name: SysHub-x64-${{ steps.ver.outputs.version }}
+          name: ${{ steps.release.outputs.artifact }}
           path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
-      - name: Publish GitHub Release (on tag push)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  # Only this job holds write permissions, and it runs no third-party build code.
+  draft:
+    name: Attest and draft the release
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          generate_release_notes: true
-          files: |
-            dist/SysHubSetup-x64.exe
-            dist/SysHub-x64.msi
-            dist/SysHub-portable-x64.zip
-            dist/SHA256SUMS.txt
+          persist-credentials: false
+
+      # GitHub allows several drafts for one tag, and gh picks one of them. A moved tag or a full rerun would leave two.
+      - name: Check that the tag still points at this commit and has no release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tagCommit = gh api "repos/$env:GITHUB_REPOSITORY/commits/refs/tags/$env:RELEASE_TAG" --jq .sha
+          if ($tagCommit -ne $env:GITHUB_SHA) {
+            throw "Tag $env:RELEASE_TAG points at '$tagCommit', but these files were built from $env:GITHUB_SHA. Use the run of the new tag."
+          }
+          # 'gh release view' exits 1 for a failed lookup too, so it cannot show that there is no draft.
+          $existing = gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name == env.RELEASE_TAG) | "\(if .draft then "a draft" else "a published release" end) at \(.html_url)"'
+          if ($LASTEXITCODE -ne 0) {
+            throw "The releases could not be listed, so $env:RELEASE_TAG may already have a draft. Rerun this job."
+          }
+          if ($existing) {
+            throw "$env:RELEASE_TAG already has $($existing -join ' and '). Delete every draft, then rerun this job. Never delete a published release, because its tag name cannot be used again."
+          }
+
+      # Outside the checkout, so that a file committed under dist/ is never attested or released.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/dist
+
+      - name: Check the files against SHA256SUMS.txt
+        working-directory: ${{ runner.temp }}/dist
+        run: |
+          sha256sum --check --strict SHA256SUMS.txt
+          # That check ignores a file that the list leaves out, but the next steps would attest and release it.
+          diff <(cut -c67- SHA256SUMS.txt | sort) <(find . -mindepth 1 -maxdepth 1 ! -name SHA256SUMS.txt -printf '%f\n' | sort)
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/dist/*
+
+      - name: Create the draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = ./.github/scripts/Get-ReleaseInfo.ps1 -Tag $env:RELEASE_TAG
+          $release.Notes | Set-Content release-notes.md
+          $prerelease = $release.IsPrerelease ? @('--prerelease') : @()
+          gh release create $env:RELEASE_TAG (Get-ChildItem "$env:RUNNER_TEMP/dist").FullName --draft --verify-tag --title "SysHub $env:RELEASE_TAG" --notes-file release-notes.md @prerelease

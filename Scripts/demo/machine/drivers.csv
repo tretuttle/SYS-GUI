@@ -1,0 +1,30 @@
+acpi.sys,ACPI Driver for NT
+afd.sys,Ancillary Function Driver for WinSock
+ahcache.sys,Application Compatibility Cache
+bam.sys,BAM Kernel Driver
+beep.sys,BEEP Driver
+cdrom.sys,SCSI CD-ROM Driver
+CLASSPNP.SYS,SCSI Class System Dll
+cng.sys,Kernel Cryptography, Next Generation
+condrv.sys,Console Driver
+dfsc.sys,DFS Namespace Client Driver
+disk.sys,PnP Disk Driver
+dxgkrnl.sys,DirectX Graphics Kernel
+fileinfo.sys,FileInfo Filter Driver
+fltMgr.sys,Microsoft Filesystem Filter Manager
+fvevol.sys,BitLocker Drive Encryption Driver
+http.sys,HTTP Protocol Stack
+kbdclass.sys,Keyboard Class Driver
+ksecdd.sys,Kernel Security Support Provider Interface
+mountmgr.sys,Mount Point Manager
+mup.sys,Multiple UNC Provider Driver
+ndis.sys,Network Driver Interface Specification (NDIS)
+netio.sys,Network I/O Subsystem
+ntfs.sys,NT File System Driver
+partmgr.sys,Partition driver
+pci.sys,NT Plug and Play PCI Enumerator
+storport.sys,Microsoft Storage Port Driver
+tcpip.sys,TCP/IP Driver
+volmgr.sys,Volume Manager Driver
+volsnap.sys,Volume Shadow Copy driver
+Wdf01000.sys,Kernel Mode Driver Framework Runtime

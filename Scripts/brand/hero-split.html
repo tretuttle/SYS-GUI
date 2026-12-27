@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SysHub hero</title>
+<style>
+    /* Both screenshots show the same view at the same size, so one diagonal cut joins them without a seam in the layout.
+       The cut leans the way the title bar reads: light on the left, dark on the right. */
+    * { box-sizing: border-box; margin: 0; }
+    body { width: 1280px; height: 860px; overflow: hidden; position: relative; background: #1f1f1f; }
+    img { position: absolute; inset: 0; width: 1280px; height: 860px; display: block; }
+    .dark { clip-path: polygon(58% 0, 100% 0, 100% 100%, 42% 100%); }
+    .cut { position: absolute; inset: 0; background: #7f8ea3; clip-path: polygon(calc(58% - 1px) 0, calc(58% + 1px) 0, calc(42% + 1px) 100%, calc(42% - 1px) 100%); }
+</style>
+</head>
+<body>
+    <img src="{{LIGHT}}" alt="" onerror="document.body.remove()">
+    <img class="dark" src="{{DARK}}" alt="" onerror="document.body.remove()">
+    <div class="cut"></div>
+</body>
+</html>

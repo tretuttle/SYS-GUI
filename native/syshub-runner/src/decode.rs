@@ -247,6 +247,11 @@ fn is_incomplete_utf8_prefix(slice: &[u8]) -> bool {
 }
 
 pub fn decode_bytes(bytes: &[u8]) -> String {
+    if !looks_like_utf16_le(bytes)
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return text.to_string();
+    }
     let mut dec = StreamDecoder::new();
     let mut out = dec.push(bytes);
     out.push_str(&dec.finish());

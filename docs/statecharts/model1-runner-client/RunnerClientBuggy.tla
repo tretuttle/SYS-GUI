@@ -1,6 +1,6 @@
 ------------------------- MODULE RunnerClientBuggy -------------------------
 (*
-  Formal model of Services/RunnerClient.cs at HEAD 7d151d0 (pre-fix).
+  Formal model of Services/RunnerClient.cs prior to the connection state machine fix.
   Models the implicit state machine encoded by scattered booleans/ints:
   _reconnecting, _reconnectNeeded, _intentionalClose, _disposed, _pipe,
   without an explicit RunnerConnectionState enum or _initialHandshakeCompleted guard.

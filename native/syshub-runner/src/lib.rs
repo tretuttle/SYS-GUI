@@ -13,4 +13,5 @@ pub mod protocol;
 pub mod settings;
 pub mod supervise;
 pub mod tray;
+pub mod trust;
 pub mod win32;

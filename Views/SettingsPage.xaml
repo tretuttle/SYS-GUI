@@ -6,234 +6,343 @@
     xmlns:controls="using:CommunityToolkit.WinUI.Controls"
     NavigationCacheMode="Disabled">
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Padding="32,20,32,40" Spacing="16" MaxWidth="1040" HorizontalAlignment="Stretch">
+    <Page.Resources>
+        <ResourceDictionary>
+            <!-- An animation sets the outline of a disabled switch, and it keeps the color of the old theme when the theme changes. The WinUI color for Dark can't be seen in Light. SurfaceStrokeColorDefault is the same gray in both. -->
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                    <StaticResource x:Key="ToggleSwitchStrokeOffDisabled" ResourceKey="SurfaceStrokeColorDefault" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                    <StaticResource x:Key="ToggleSwitchStrokeOffDisabled" ResourceKey="SystemColorGrayTextColor" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
 
-            <TextBlock Text="Settings" Style="{StaticResource TitleLargeTextBlockStyle}" FontWeight="SemiBold" />
+            <!-- A focused button that disables itself would otherwise pass focus on, and a second key press would hit its neighbor. -->
+            <Style TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="AllowFocusWhenDisabled" Value="True" />
+            </Style>
+        </ResourceDictionary>
+    </Page.Resources>
 
-            <TextBlock Text="Appearance" FontSize="14" FontWeight="SemiBold" Margin="0,6,0,0" />
-            <StackPanel Spacing="4">
-                <controls:SettingsCard
-                    Header="App theme"
-                    Description="Choose Light, Dark, or follow your Windows system theme.">
-                    <controls:SettingsCard.HeaderIcon>
-                        <FontIcon Glyph="&#xE790;" />
-                    </controls:SettingsCard.HeaderIcon>
-                    <ComboBox
-                        x:Name="ThemeComboBox"
-                        MinWidth="160"
-                        AutomationProperties.Name="App theme"
-                        SelectionChanged="ThemeComboBox_SelectionChanged">
-                        <ComboBoxItem Content="Windows default" Tag="Default" />
-                        <ComboBoxItem Content="Dark" Tag="Dark" />
-                        <ComboBoxItem Content="Light" Tag="Light" />
-                    </ComboBox>
-                </controls:SettingsCard>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" AutomationProperties.LandmarkType="Main">
+        <!-- A stretched panel with a maximum width centers itself. A column with one stays on the left. -->
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MaxWidth="{StaticResource HubPageMaxWidth}" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Padding="{StaticResource HubPagePadding}" Spacing="16">
 
-                <controls:SettingsCard
-                    Header="Window backdrop"
-                    Description="Mica Alt, Mica, or Desktop Acrylic.">
-                    <controls:SettingsCard.HeaderIcon>
-                        <FontIcon Glyph="&#xE771;" />
-                    </controls:SettingsCard.HeaderIcon>
-                    <ComboBox
-                        x:Name="BackdropComboBox"
-                        MinWidth="160"
-                        AutomationProperties.Name="Window backdrop"
-                        SelectionChanged="BackdropComboBox_SelectionChanged">
-                        <ComboBoxItem Content="Mica Alt" Tag="MicaAlt" />
-                        <ComboBoxItem Content="Mica" Tag="Mica" />
-                        <ComboBoxItem Content="Desktop Acrylic" Tag="Acrylic" />
-                    </ComboBox>
-                </controls:SettingsCard>
-            </StackPanel>
+                <TextBlock Text="Settings" Style="{StaticResource HubPageTitleTextBlockStyle}" />
 
-            <TextBlock Text="Launching &amp; behavior" FontSize="14" FontWeight="SemiBold" Margin="0,10,0,0" />
-            <StackPanel Spacing="4">
-                <controls:SettingsCard
-                    Header="Automatically pass -accepteula"
-                    Description="Bypass first-run Sysinternals EULA popups when launching CLI and GUI tools.">
-                    <controls:SettingsCard.HeaderIcon>
-                        <FontIcon Glyph="&#xE73E;" />
-                    </controls:SettingsCard.HeaderIcon>
-                    <ToggleSwitch
-                        x:Name="AutoEulaToggle"
-                        AutomationProperties.Name="Automatically pass -accepteula"
-                        Toggled="AutoEulaToggle_Toggled" />
-                </controls:SettingsCard>
+                <TextBlock Text="Appearance" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,6,0,0" />
+                <StackPanel Spacing="4">
+                    <controls:SettingsCard
+                        Header="App theme"
+                        Description="Choose Light, Dark, or follow your Windows system theme.">
+                        <controls:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE790;" />
+                        </controls:SettingsCard.HeaderIcon>
+                        <ComboBox
+                            x:Name="ThemeComboBox"
+                            MinWidth="160"
+                            AutomationProperties.Name="App theme"
+                            SelectionChanged="ThemeComboBox_SelectionChanged">
+                            <ComboBoxItem Content="Windows default" Tag="Default" />
+                            <ComboBoxItem Content="Dark" Tag="Dark" />
+                            <ComboBoxItem Content="Light" Tag="Light" />
+                        </ComboBox>
+                    </controls:SettingsCard>
 
-                <controls:SettingsCard
-                    Header="Default to Run as Administrator"
-                    Description="Request UAC elevation by default when clicking Launch on any tool.">
-                    <controls:SettingsCard.HeaderIcon>
-                        <FontIcon Glyph="&#xEA18;" />
-                    </controls:SettingsCard.HeaderIcon>
-                    <ToggleSwitch
-                        x:Name="DefaultAdminToggle"
-                        AutomationProperties.Name="Default to Run as Administrator"
-                        Toggled="DefaultAdminToggle_Toggled" />
-                </controls:SettingsCard>
+                    <controls:SettingsCard
+                        Header="Window backdrop"
+                        Description="Mica Alt, Mica, or Desktop Acrylic.">
+                        <controls:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE771;" />
+                        </controls:SettingsCard.HeaderIcon>
+                        <ComboBox
+                            x:Name="BackdropComboBox"
+                            MinWidth="160"
+                            AutomationProperties.Name="Window backdrop"
+                            SelectionChanged="BackdropComboBox_SelectionChanged">
+                            <ComboBoxItem Content="Mica Alt" Tag="MicaAlt" />
+                            <ComboBoxItem Content="Mica" Tag="Mica" />
+                            <ComboBoxItem Content="Desktop Acrylic" Tag="Acrylic" />
+                        </ComboBox>
+                    </controls:SettingsCard>
+                </StackPanel>
 
-                <controls:SettingsCard
-                    Header="Prefer Windows Terminal for CLI tools"
-                    Description="Launch interactive command-line utilities in a new Windows Terminal (wt.exe) tab.">
-                    <controls:SettingsCard.HeaderIcon>
-                        <FontIcon Glyph="&#xE756;" />
-                    </controls:SettingsCard.HeaderIcon>
-                    <ToggleSwitch
-                        x:Name="PreferWtToggle"
-                        AutomationProperties.Name="Prefer Windows Terminal for CLI tools"
-                        Toggled="PreferWtToggle_Toggled" />
-                </controls:SettingsCard>
+                <TextBlock Text="Launching &amp; behavior" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,10,0,0" />
+                <StackPanel Spacing="4">
+                    <controls:SettingsCard
+                        Header="Automatically pass -accepteula"
+                        Description="Accepts the Sysinternals EULA for you. When this is off, the first run of each tool asks for the EULA, and Live Monitor needs the EULA accepted for the tools it uses.">
+                        <controls:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE73E;" />
+                        </controls:SettingsCard.HeaderIcon>
+                        <ToggleSwitch
+                            x:Name="AutoEulaToggle"
+                            MinWidth="0"
+                            AutomationProperties.Name="Automatically pass -accepteula"
+                            Toggled="AutoEulaToggle_Toggled" />
+                    </controls:SettingsCard>
 
-                <controls:SettingsCard
-                    Header="Minimize to system tray on close"
-                    Description="Keep the quick-launch Sysinternals tray icon running when closing the window.">
-                    <controls:SettingsCard.HeaderIcon>
-                        <FontIcon Glyph="&#xE737;" />
-                    </controls:SettingsCard.HeaderIcon>
-                    <ToggleSwitch
-                        x:Name="MinimizeTrayToggle"
-                        AutomationProperties.Name="Minimize to system tray on close"
-                        Toggled="MinimizeTrayToggle_Toggled" />
-                </controls:SettingsCard>
-            </StackPanel>
-
-            <TextBlock Text="Microsoft Sysinternals Suite package" FontSize="14" FontWeight="SemiBold" Margin="0,10,0,0" />
-            <StackPanel Spacing="4">
-                <controls:SettingsExpander
-                    Header="Detected installation"
-                    Description="Auto-detected Sysinternals Suite installation."
-                    IsExpanded="True">
-                    <controls:SettingsExpander.HeaderIcon>
-                        <FontIcon Glyph="&#xE7B8;" />
-                    </controls:SettingsExpander.HeaderIcon>
-                    <WrapPanel ItemSpacing="8" LineSpacing="6">
-                        <Button Content="Rescan Package" Click="RescanButton_Click" />
-                        <Button Content="Open Tools Folder" Click="OpenToolsFolder_Click" />
-                    </WrapPanel>
-                    <controls:SettingsExpander.Items>
-                        <controls:SettingsCard Header="Package identity">
-                            <TextBlock
-                                x:Name="PackageIdText"
-                                FontFamily="Cascadia Mono, Consolas"
-                                FontSize="12"
-                                IsTextSelectionEnabled="True"
-                                TextWrapping="Wrap"
-                                MaxWidth="520" />
-                        </controls:SettingsCard>
-                        <controls:SettingsCard Header="Version &amp; tool count">
-                            <TextBlock x:Name="PackageVersionText" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </controls:SettingsCard>
-                        <controls:SettingsCard Header="Signature &amp; trust">
-                            <TextBlock x:Name="SignatureStatusText" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </controls:SettingsCard>
-                        <controls:SettingsCard Header="Tools directory">
-                            <TextBlock x:Name="ToolsDirText" FontFamily="Cascadia Mono, Consolas" FontSize="12" IsTextSelectionEnabled="True" TextWrapping="Wrap" MaxWidth="520" />
-                        </controls:SettingsCard>
-                        <controls:SettingsCard
-                            Header="Custom Tools directory override (optional)"
-                            Description="Leave blank to auto-detect the Microsoft Store package.">
-                            <WrapPanel ItemSpacing="6" LineSpacing="6">
-                                <TextBox
-                                    x:Name="CustomDirBox"
-                                    Width="240"
-                                    PlaceholderText="Auto-detect Microsoft Store package"
-                                    AutomationProperties.Name="Custom Sysinternals tools directory"
-                                    TextChanged="CustomDirBox_TextChanged" />
-                                <Button x:Name="BrowseCustomDirBtn" Content="Browse..." Click="BrowseCustomDir_Click" />
-                                <Button Content="Apply" Click="ApplyCustomDir_Click" />
-                                <Button x:Name="ClearCustomDirBtn" Content="Clear" Click="ClearCustomDir_Click" />
-                            </WrapPanel>
-                        </controls:SettingsCard>
-                    </controls:SettingsExpander.Items>
-                </controls:SettingsExpander>
-
-                <controls:SettingsCard
-                    Header="Get or update Microsoft Sysinternals Suite"
-                    Description="Installs or updates the official package from Microsoft Store or WinGet.">
-                    <controls:SettingsCard.HeaderIcon>
-                        <FontIcon Glyph="&#xE719;" />
-                    </controls:SettingsCard.HeaderIcon>
-                    <WrapPanel ItemSpacing="8" LineSpacing="6">
-                        <Button Content="Open Microsoft Store" Click="OpenMicrosoftStore_Click" />
-                        <Button x:Name="WinGetInstallOrUpdateBtn" Content="Install / Update via WinGet" Click="WinGetInstallOrUpdate_Click" />
-                        <Button x:Name="WinGetCancelBtn" Content="Cancel" Visibility="Collapsed" Click="WinGetCancel_Click" />
-                    </WrapPanel>
-                </controls:SettingsCard>
-
-                <Border
-                    x:Name="SettingsAcquireLogBorder"
-                    Visibility="Collapsed"
-                    Background="{ThemeResource LayerOnMicaBaseAltFillColorSecondaryBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1"
-                    CornerRadius="6"
-                    Padding="12,10">
-                    <ScrollViewer x:Name="SettingsAcquireLogScrollViewer" MaxHeight="140" VerticalScrollBarVisibility="Auto">
-                        <TextBlock
-                            x:Name="SettingsAcquireLogText"
-                            FontFamily="Cascadia Mono, Consolas"
-                            FontSize="11.5"
-                            Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                            TextWrapping="Wrap" />
-                    </ScrollViewer>
-                </Border>
-            </StackPanel>
-
-            <TextBlock Text="About SysHub &amp; legal notices" FontSize="14" FontWeight="SemiBold" Margin="0,10,0,0" />
-            <StackPanel Spacing="4">
-                <Expander
-                    HorizontalAlignment="Stretch"
-                    HorizontalContentAlignment="Stretch"
-                    IsExpanded="True"
-                    Padding="18,14">
-                    <Expander.Header>
-                        <Grid Padding="0,10" ColumnSpacing="14">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <FontIcon Grid.Column="0" Glyph="&#xE946;" FontSize="18" VerticalAlignment="Center" />
-                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                <TextBlock Text="SysHub" FontSize="14" FontWeight="SemiBold" />
-                                <TextBlock
-                                    Text="Version 1.0.0  •  MIT License"
-                                    FontSize="12"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            </StackPanel>
-                            <WrapPanel Grid.Column="2" ItemSpacing="8" LineSpacing="6" VerticalAlignment="Center">
-                                <Button Content="GitHub Repository" Click="OpenGitHubRepo_Click" />
-                                <Button Content="Sysinternals License" Click="OpenSysinternalsLicense_Click" />
-                            </WrapPanel>
-                        </Grid>
-                    </Expander.Header>
-                    <Expander.Content>
-                        <StackPanel Spacing="10">
-                            <TextBlock
-                                Text="Disclaimer &amp; Trademarks"
-                                FontSize="13"
-                                FontWeight="SemiBold" />
-                            <TextBlock
-                                Text="SysHub is an independent, unofficial open-source community launcher and is NOT affiliated with, endorsed by, sponsored by, or officially connected to Microsoft Corporation or Mark Russinovich."
-                                TextWrapping="Wrap"
-                                FontSize="12.5"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock
-                                Text="Microsoft, Windows, Sysinternals, PowerToys, and all Sysinternals utility names and icons are trademarks and property of Microsoft Corporation. SysHub does not bundle, host, or modify any Microsoft Sysinternals binaries or assets. It only launches the official tools installed on your PC from the Microsoft Store, WinGet, or Microsoft Learn under Microsoft's Sysinternals Software License Terms."
-                                TextWrapping="Wrap"
-                                FontSize="12.5"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock
-                                Text="Built with WinUI 3 (Windows App SDK), Windows Community Toolkit, Windows Composition, Lottie-Windows, and Win2D."
-                                TextWrapping="Wrap"
-                                FontSize="12"
-                                Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                    <controls:SettingsCard x:Name="DefaultAdminCard" Header="Default to Run as Administrator">
+                        <controls:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xEA18;" />
+                        </controls:SettingsCard.HeaderIcon>
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <ProgressRing
+                                x:Name="ElevationCheckRing"
+                                IsActive="False"
+                                MinWidth="16"
+                                MinHeight="16"
+                                Width="16"
+                                Height="16"
+                                AutomationProperties.Name="Checking whether SysHub can run your tools as administrator" />
+                            <ToggleSwitch
+                                x:Name="DefaultAdminToggle"
+                                AllowFocusWhenDisabled="True"
+                                MinWidth="0"
+                                AutomationProperties.Name="Default to Run as Administrator"
+                                Toggled="DefaultAdminToggle_Toggled" />
                         </StackPanel>
-                    </Expander.Content>
-                </Expander>
+                    </controls:SettingsCard>
+                    <InfoBar x:Name="ElevationNotice" IsClosable="False">
+                        <InfoBar.ActionButton>
+                            <Button x:Name="TurnOffDefaultAdminBtn" Content="Turn off" AutomationProperties.Name="Turn off Default to Run as Administrator" Click="TurnOffDefaultAdmin_Click" />
+                        </InfoBar.ActionButton>
+                    </InfoBar>
+
+                    <controls:SettingsCard
+                        x:Name="PreferWtCard"
+                        Header="Prefer Windows Terminal for CLI tools">
+                        <controls:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE756;" />
+                        </controls:SettingsCard.HeaderIcon>
+                        <ToggleSwitch
+                            x:Name="PreferWtToggle"
+                            MinWidth="0"
+                            AutomationProperties.Name="Prefer Windows Terminal for CLI tools"
+                            Toggled="PreferWtToggle_Toggled" />
+                    </controls:SettingsCard>
+
+                    <controls:SettingsCard
+                        Header="Minimize to system tray on close"
+                        Description="Closing the window leaves SysHub running in the system tray. To quit, right-click the SysHub tray icon and select Exit.">
+                        <controls:SettingsCard.HeaderIcon>
+                            <FontIcon Glyph="&#xE737;" />
+                        </controls:SettingsCard.HeaderIcon>
+                        <ToggleSwitch
+                            x:Name="MinimizeTrayToggle"
+                            MinWidth="0"
+                            AutomationProperties.Name="Minimize to system tray on close"
+                            Toggled="MinimizeTrayToggle_Toggled" />
+                    </controls:SettingsCard>
+                </StackPanel>
+
+                <TextBlock Text="Microsoft Sysinternals Suite package" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,10,0,0" />
+                <StackPanel Spacing="4">
+                    <controls:SettingsExpander
+                        x:Name="InstallExpander"
+                        Header="Detected installation"
+                        IsExpanded="True">
+                        <controls:SettingsExpander.HeaderIcon>
+                            <FontIcon Glyph="&#xE7B8;" />
+                        </controls:SettingsExpander.HeaderIcon>
+                        <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="6">
+                            <Button x:Name="RescanBtn" Content="Rescan" Click="RescanButton_Click" />
+                            <Button Content="Open tools folder" Click="OpenToolsFolder_Click" />
+                        </controls:WrapPanel>
+                        <controls:SettingsExpander.Items>
+                            <controls:SettingsCard x:Name="PackageIdCard" Header="Package identity">
+                                <TextBlock
+                                    x:Name="PackageIdText"
+                                    Style="{StaticResource CaptionTextBlockStyle}"
+                                    FontFamily="Cascadia Mono, Consolas"
+                                    IsTextSelectionEnabled="True"
+                                    TextWrapping="Wrap"
+                                    MaxWidth="520" />
+                            </controls:SettingsCard>
+                            <controls:SettingsCard x:Name="PackageVersionCard" Header="Version">
+                                <TextBlock x:Name="PackageVersionText" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </controls:SettingsCard>
+                            <controls:SettingsCard x:Name="InstallSourceCard" Header="Install source">
+                                <TextBlock x:Name="InstallSourceText" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </controls:SettingsCard>
+                            <controls:SettingsCard x:Name="ToolsDirCard" Header="Tools folder">
+                                <TextBlock x:Name="ToolsDirText" Style="{StaticResource CaptionTextBlockStyle}" FontFamily="Cascadia Mono, Consolas" IsTextSelectionEnabled="True" TextWrapping="Wrap" MaxWidth="520" />
+                            </controls:SettingsCard>
+                            <controls:SettingsCard
+                                x:Name="CustomDirCard"
+                                Header="Custom tools folder"
+                                ContentAlignment="Vertical"
+                                HorizontalContentAlignment="Stretch">
+                                <StackPanel Spacing="8">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox
+                                            x:Name="CustomDirBox"
+                                            AllowFocusWhenDisabled="True"
+                                            PlaceholderText="Find the tools automatically"
+                                            AutomationProperties.Name="Custom tools folder"
+                                            KeyDown="CustomDirBox_KeyDown"
+                                            TextChanged="CustomDirBox_TextChanged" />
+                                        <Button x:Name="BrowseCustomDirBtn" Grid.Column="1" Content="Browse..." AutomationProperties.Name="Browse for a custom tools folder" Click="BrowseCustomDir_Click" />
+                                        <Button x:Name="ApplyCustomDirBtn" Grid.Column="2" Content="Apply" AutomationProperties.Name="Apply custom tools folder" Click="ApplyCustomDir_Click" />
+                                        <Button x:Name="ClearCustomDirBtn" Grid.Column="3" Content="Clear" AutomationProperties.Name="Clear custom tools folder" Click="ClearCustomDir_Click" />
+                                    </Grid>
+                                    <InfoBar x:Name="CustomDirNotice" CloseButtonClick="CustomDirNotice_CloseButtonClick" Closed="CustomDirNotice_Closed">
+                                        <InfoBar.ActionButton>
+                                            <Button x:Name="RevertCustomDirBtn" Content="Revert" AutomationProperties.Name="Revert custom tools folder" Click="RevertCustomDir_Click" />
+                                        </InfoBar.ActionButton>
+                                    </InfoBar>
+                                </StackPanel>
+                            </controls:SettingsCard>
+                        </controls:SettingsExpander.Items>
+                    </controls:SettingsExpander>
+
+                    <controls:SettingsExpander
+                        x:Name="AcquireExpander"
+                        Header="Get or update the Sysinternals Suite"
+                        IsExpanded="True">
+                        <controls:SettingsExpander.HeaderIcon>
+                            <FontIcon Glyph="&#xE719;" />
+                        </controls:SettingsExpander.HeaderIcon>
+                        <controls:SettingsExpander.Items>
+                            <controls:SettingsCard
+                                Header="Microsoft Store edition"
+                                Description="SysHub can run these tools as administrator.">
+                                <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="6">
+                                    <Button Content="Open Microsoft Store" Click="OpenMicrosoftStore_Click" />
+                                    <Button x:Name="AcquireStoreBtn" Click="AcquireStore_Click" />
+                                </controls:WrapPanel>
+                            </controls:SettingsCard>
+                            <controls:SettingsCard x:Name="PortableEditionCard" Header="WinGet portable edition">
+                                <Button x:Name="AcquirePortableBtn" Click="AcquirePortable_Click" />
+                            </controls:SettingsCard>
+                            <controls:SettingsCard
+                                x:Name="AcquireCard"
+                                ContentAlignment="Vertical"
+                                HorizontalContentAlignment="Stretch"
+                                Visibility="Collapsed">
+                                <StackPanel Spacing="8">
+                                    <ProgressBar x:Name="AcquireProgressBar" IsIndeterminate="True" AutomationProperties.Name="Installation or update progress" />
+                                    <InfoBar x:Name="InstallUnusedNotice" IsClosable="False" Severity="Warning">
+                                        <InfoBar.ActionButton>
+                                            <Button x:Name="UseInstalledEditionBtn" Content="Clear custom tools folder" Click="ClearCustomDir_Click" />
+                                        </InfoBar.ActionButton>
+                                    </InfoBar>
+                                    <Border
+                                        x:Name="AcquireLogBorder"
+                                        Background="{ThemeResource LayerOnMicaBaseAltFillColorSecondaryBrush}"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="{ThemeResource ControlCornerRadius}"
+                                        Padding="12,10">
+                                        <ScrollViewer
+                                            x:Name="AcquireLogScrollViewer"
+                                            MaxHeight="180"
+                                            IsTabStop="True"
+                                            UseSystemFocusVisuals="True"
+                                            AutomationProperties.Name="Installation or update log"
+                                            Loaded="AcquireLogScrollViewer_Loaded"
+                                            ViewChanged="AcquireLogScrollViewer_ViewChanged">
+                                            <TextBlock
+                                                x:Name="AcquireLogText"
+                                                Style="{StaticResource CaptionTextBlockStyle}"
+                                                FontFamily="Cascadia Mono, Consolas"
+                                                IsTextSelectionEnabled="True"
+                                                TextWrapping="Wrap" />
+                                        </ScrollViewer>
+                                    </Border>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button x:Name="CancelAcquireBtn" Click="CancelAcquire_Click" />
+                                        <Button x:Name="CopyAcquireLogBtn" Content="Copy" AutomationProperties.Name="Copy the log" Click="CopyAcquireLog_Click" />
+                                        <Button x:Name="DismissAcquireLogBtn" Content="Dismiss" AutomationProperties.Name="Dismiss the log" Click="DismissAcquireLog_Click" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </controls:SettingsCard>
+                        </controls:SettingsExpander.Items>
+                    </controls:SettingsExpander>
+                </StackPanel>
+
+                <TextBlock Text="Keyboard &amp; mouse shortcuts" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,10,0,0" />
+                <StackPanel Spacing="4">
+                    <controls:SettingsExpander
+                        x:Name="ShortcutsExpander"
+                        Header="Navigation and search shortcuts"
+                        Description="Global shortcuts available across SysHub."
+                        IsExpanded="True">
+                        <controls:SettingsExpander.HeaderIcon>
+                            <FontIcon Glyph="&#xE765;" />
+                        </controls:SettingsExpander.HeaderIcon>
+                        <controls:SettingsExpander.Items>
+                            <controls:SettingsCard Header="Search tools">
+                                <Border Style="{StaticResource KeycapBadgeStyle}">
+                                    <TextBlock Text="Ctrl + K" Style="{StaticResource CaptionTextBlockStyle}" FontFamily="Cascadia Mono, Consolas" />
+                                </Border>
+                            </controls:SettingsCard>
+                            <controls:SettingsCard Header="Search tools (or focus the filter box on All Tools and Live Monitor)">
+                                <Border Style="{StaticResource KeycapBadgeStyle}">
+                                    <TextBlock Text="Ctrl + F" Style="{StaticResource CaptionTextBlockStyle}" FontFamily="Cascadia Mono, Consolas" />
+                                </Border>
+                            </controls:SettingsCard>
+                            <controls:SettingsCard Header="Go back">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Border Style="{StaticResource KeycapBadgeStyle}">
+                                        <TextBlock Text="Alt + Left" Style="{StaticResource CaptionTextBlockStyle}" FontFamily="Cascadia Mono, Consolas" />
+                                    </Border>
+                                    <Border Style="{StaticResource KeycapBadgeStyle}">
+                                        <TextBlock Text="Mouse Back" Style="{StaticResource CaptionTextBlockStyle}" FontFamily="Cascadia Mono, Consolas" />
+                                    </Border>
+                                </StackPanel>
+                            </controls:SettingsCard>
+                            <controls:SettingsCard Header="Rescan Sysinternals tools (or refresh Live Monitor)">
+                                <Border Style="{StaticResource KeycapBadgeStyle}">
+                                    <TextBlock Text="F5" Style="{StaticResource CaptionTextBlockStyle}" FontFamily="Cascadia Mono, Consolas" />
+                                </Border>
+                            </controls:SettingsCard>
+                        </controls:SettingsExpander.Items>
+                    </controls:SettingsExpander>
+                </StackPanel>
+
+                <TextBlock Text="About SysHub &amp; legal notices" Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,10,0,0" />
+                <StackPanel Spacing="4">
+                    <controls:SettingsExpander
+                        x:Name="AboutExpander"
+                        Header="SysHub"
+                        IsExpanded="True">
+                        <controls:SettingsExpander.HeaderIcon>
+                            <FontIcon Glyph="&#xE946;" />
+                        </controls:SettingsExpander.HeaderIcon>
+                        <controls:WrapPanel HorizontalSpacing="8" VerticalSpacing="6">
+                            <Button Content="GitHub repository" Click="OpenGitHubRepo_Click" />
+                            <Button Content="Sysinternals license" Click="OpenSysinternalsLicense_Click" />
+                        </controls:WrapPanel>
+                        <controls:SettingsExpander.Items>
+                            <controls:SettingsCard
+                                Header="Disclaimer"
+                                Description="SysHub is an independent, unofficial open-source community launcher and is NOT affiliated with, endorsed by, sponsored by, or officially connected to Microsoft Corporation or Mark Russinovich." />
+                            <controls:SettingsCard
+                                Header="Trademarks"
+                                Description="Microsoft, Windows, Sysinternals, PowerToys, and all Sysinternals utility names and icons are trademarks and property of Microsoft Corporation. SysHub does not bundle, host, or modify any Microsoft Sysinternals binaries or assets. It only launches the official tools installed on your PC from the Microsoft Store, WinGet, or Microsoft Learn under Microsoft's Sysinternals Software License Terms." />
+                            <controls:SettingsCard
+                                Header="Built with"
+                                Description="The window uses WinUI 3 and the Windows App SDK. A runner written in Rust finds, starts, and monitors the tools.">
+                                <HyperlinkButton
+                                    Content="Third-party notices"
+                                    NavigateUri="https://github.com/tretuttle/SYS-GUI/blob/main/THIRD-PARTY-NOTICES.md" />
+                            </controls:SettingsCard>
+                        </controls:SettingsExpander.Items>
+                    </controls:SettingsExpander>
+                </StackPanel>
             </StackPanel>
-        </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

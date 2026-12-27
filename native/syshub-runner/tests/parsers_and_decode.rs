@@ -1,21 +1,28 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, MutexGuard, mpsc};
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SendMessageW, WM_CLOSE};
 
 use syshub_runner::acquire::{
     AcquireCliAction, AcquireEdition, InstalledEdition, did_attempt_succeed, find_winget_exe_in,
     is_winget_already_up_to_date, parse_acquire_cli_args, plan_acquire_attempts,
 };
-use syshub_runner::catalog::Catalog;
-use syshub_runner::core::build_pinned_menu;
+use syshub_runner::catalog::{Catalog, CategoryMeta, CommandPreset};
+use syshub_runner::core::{build_pinned_menu, encode_event_frame, encode_settings_changed};
 use syshub_runner::decode::{
     StreamDecoder, decode_bytes, decode_bytes_with_oem_codepage, looks_like_utf16_le,
 };
 use syshub_runner::discovery::{
-    DiscoveryEnvironment, canonical_tool_id, compare_package_versions, discover, discover_in_env,
-    is_path_in_admin_protected_root, is_strictly_inside_windowsapps,
+    DiscoveryEnvironment, DiscoverySnapshot, SuiteInstallInfo, ToolInfo, canonical_tool_id,
+    compare_package_versions, discover, discover_in_env, is_strictly_inside_windowsapps,
 };
 use syshub_runner::inspect::{
     InspectFacet, InspectTarget, InspectToolsConfig, MAX_HANDLE_ROWS, ParsedDlls, ParsedHandles,
@@ -23,19 +30,30 @@ use syshub_runner::inspect::{
     parse_inspect_facets, parse_listdlls_output, parse_sigcheck_csv, resolve_listdlls_no_match,
     run_process_inspect,
 };
+use syshub_runner::win32::{SnapshotProcess, select_tree_descendants};
 use syshub_runner::launch::{
     LaunchError, build_arguments, escape_wt_semicolons, find_windows_terminal_exe_in,
     format_cmd_exe_invocation, format_wt_terminal_parameters, has_help_token,
-    prepare_shell_open_named, prepare_tool_launch_with_retry,
-    prepare_tool_launch_with_retry_in_roots, resolve_cmd_exe, resolve_explorer_exe,
+    prepare_shell_open_named, prepare_tool_launch_by_rule, prepare_tool_launch_with_retry,
+    resolve_cmd_exe, resolve_explorer_exe,
 };
 use syshub_runner::monitor::{ProcessMetricsState, eula_registry_aliases};
 use syshub_runner::parse::{
-    PsListStat, PsListTreeRow, parse_psinfo, parse_pslist_stats, parse_pslist_tree,
-    parse_sysinternals_duration_secs, parse_tcpvcon_csv,
+    EndpointRow, HardwareInfo, PsListStat, PsListTreeRow, parse_psinfo, parse_pslist_stats,
+    parse_pslist_tree, parse_sysinternals_duration_secs, parse_tcpvcon_csv,
 };
-use syshub_runner::protocol::{MonitorStatusEvent, MonitorStatusSection, MonitorStatusState};
+use syshub_runner::protocol::{
+    AcquireExitEvent, AcquireOutputEvent, AppQuittingEvent, EventEnvelope,
+    MAX_OUTBOUND_FRAME_BYTES, MemoryBarEntry, MonitorEndpointsEvent, MonitorProcessesEvent,
+    MonitorStatusEvent, MonitorStatusSection, MonitorStatusState, ProcessMonitorRow, RunExitEvent,
+    RunOutputEvent, ToolLaunchedEvent, UiActivateEvent, encode_event,
+};
 use syshub_runner::settings::{HubSettings, SettingsPatch, SettingsStore};
+use syshub_runner::supervise::{
+    SystemEnvValues, elevated_environment_block_with_system, elevated_environment_pairs_with_system,
+};
+use syshub_runner::tray::{TrayEvent, TrayHost, build_info_notify_icon_data};
+use syshub_runner::trust::{Elevation, TOOLS, TrustRule, resolve_links};
 use syshub_runner::win32::{
     append_safe_log_line, is_self_or_ancestor_in_parent_map, is_self_or_ancestor_pid_of_any,
     local_app_data_directory, program_files_directory, program_files_x86_directory,
@@ -43,6 +61,19 @@ use syshub_runner::win32::{
 };
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+fn rule_with_roots(program_files: Option<&Path>, program_files_x86: Option<&Path>) -> TrustRule {
+    let long = |path: &Path| resolve_links(path).expect("folder");
+    TrustRule::new(
+        program_files.map(long),
+        program_files_x86.map(long),
+        Box::new(|_| Ok(false)),
+        Box::new(|_| Ok(true)),
+    )
+}
+
+const ELEVATED_TEST_SWITCH: (&str, Option<&std::ffi::OsStr>) =
+    ("SYSHUB_TEST_ALLOW_ELEVATED_CUSTOM_DIR", None);
 
 struct EnvGuard {
     _lock: MutexGuard<'static, ()>,
@@ -88,15 +119,17 @@ fn fixture_bytes(name: &str) -> Vec<u8> {
 }
 
 #[test]
-fn embedded_catalog_has_all_76_entries_and_no_hardcoded_store_path() {
+fn embedded_catalog_has_all_entries_and_no_hardcoded_store_path() {
     let cat = Catalog::global();
-    assert_eq!(cat.entries.len(), 76, "expected 76 catalog entries");
+    assert_eq!(cat.entries.len(), 78, "expected 78 catalog entries");
     let gui_count = cat.entries.iter().filter(|e| e.is_gui).count();
     assert_eq!(gui_count, 26, "expected 26 GUI entries");
     assert_eq!(cat.categories.len(), 6);
 
     let rdcman = cat.get("RDCMan").expect("RDCMan entry missing");
     assert!(rdcman.skip_eula, "RDCMan must set skipEula=true");
+    let procmonc = cat.get("procmonc").expect("procmonc entry missing");
+    assert!(procmonc.skip_eula, "procmonc takes --accept-eula, not -accepteula");
 
     let strings = cat.get("strings").expect("strings entry missing");
     assert!(
@@ -167,13 +200,13 @@ fn embedded_catalog_has_all_76_entries_and_no_hardcoded_store_path() {
 }
 
 #[test]
-fn fixture_pslist_real_parses_exact_count_and_fields() {
-    let raw = fixture_bytes("pslist_real.bin");
+fn fixture_pslist_parses_exact_count_and_fields() {
+    let raw = fixture_bytes("pslist.bin");
     let text = decode_bytes(&raw);
-    assert!(text.contains("Process information for TEST-WORKSTATION:"));
+    assert!(text.contains("Process information for CONTOSO-LAB:"));
 
     let stats = parse_pslist_stats(&text);
-    assert_eq!(stats.len(), 407, "expected exact 407 rows in pslist_real.bin");
+    assert_eq!(stats.len(), 407, "expected exact 407 rows in pslist.bin");
 
     let idle = stats.get(&0).expect("Idle PID 0 missing");
     assert_eq!(idle.name, "Idle");
@@ -188,22 +221,34 @@ fn fixture_pslist_real_parses_exact_count_and_fields() {
         "expected Memory Compression"
     );
     assert!(
-        stats.values().any(|s| s.name == "T3 Code (Nightly)"),
-        "expected T3 Code (Nightly)"
+        stats.values().any(|s| s.name == "Fabrikam Editor (Preview)"),
+        "expected Fabrikam Editor (Preview)"
     );
+
+    let wide_handles = &stats[&3052];
+    assert_eq!(wide_handles.name, "litware-indexer");
+    assert_eq!(wide_handles.handles, 12_480);
+    assert_eq!(wide_handles.private_kb, 188_324);
+    let wide_private = &stats[&2756];
+    assert_eq!(wide_private.name, "northwind-db");
+    assert_eq!(wide_private.private_kb, 2_406_112);
+    assert_eq!(wide_private.cpu_time, "1:05:04.110");
+    let wide_name = &stats[&14292];
+    assert_eq!(wide_name.name, "graphic-design-inst.preview-x64");
+    assert_eq!((wide_name.priority, wide_name.threads), (8, 15));
 }
 
 #[test]
-fn fixture_pslist_tree_real_preserves_exact_count_and_depths() {
-    let raw = fixture_bytes("pslist_tree_real.bin");
+fn fixture_pslist_tree_preserves_exact_count_and_depths() {
+    let raw = fixture_bytes("pslist_tree.bin");
     let text = decode_bytes(&raw);
-    assert!(text.contains("Process information for TEST-WORKSTATION:"));
+    assert!(text.contains("Process information for CONTOSO-LAB:"));
 
     let rows = parse_pslist_tree(&text);
     assert_eq!(
         rows.len(),
         407,
-        "expected exact 407 rows in pslist_tree_real.bin"
+        "expected exact 407 rows in pslist_tree.bin"
     );
 
     let depth0 = rows.iter().filter(|r| r.depth == 0).count();
@@ -227,21 +272,54 @@ fn fixture_pslist_tree_real_preserves_exact_count_and_depths() {
         .expect("wininit missing");
     assert_eq!(services.parent_pid, Some(wininit.pid));
     assert_eq!(services.depth, wininit.depth + 1);
+
+    let database = rows.iter().find(|r| r.pid == 2756).expect("PID 2756 missing");
+    assert_eq!(database.name, "northwind-db");
+    assert_eq!(database.parent_pid, Some(services.pid));
+    assert_eq!(database.virtual_kb, 2_149_917_903);
+    assert_eq!(database.working_set_kb, 4_838_333);
+    assert_eq!(rows.iter().map(|r| r.depth).max(), Some(9));
 }
 
 #[test]
-fn fixture_tcpvcon_real_includes_ipv6_and_aggregates_exact_counts() {
-    let raw = fixture_bytes("tcpvcon_real.bin");
+fn pslist_parsers_preserve_consecutive_spaces_in_process_names() {
+    let stats_text = concat!(
+        "Name                Pid Pri Thd  Hnd   Priv        CPU Time    Elapsed Time\n",
+        "My  App             100   8   4  120   2048     0:00:01.500     1:00:00.000\n",
+        "Three   Spaces  B   200   8   2   50   1024     0:00:00.250     0:05:00.000\n",
+    );
+    let stats = parse_pslist_stats(stats_text);
+    assert_eq!(stats[&100].name, "My  App");
+    assert_eq!(stats[&200].name, "Three   Spaces  B");
+
+    let tree_text = concat!(
+        "Name                             Pid Pri Thd  Hnd      VM      WS    Priv\n",
+        "System                             4   8 100 1000   15328   10664      88\n",
+        "  My  App                        100   8   4  120   32000    8192    2048\n",
+        "    Three   Spaces  B            200   8   2   50   16000    4096    1024\n",
+    );
+    let tree = parse_pslist_tree(tree_text);
+    assert_eq!(tree[1].name, "My  App");
+    assert_eq!(tree[1].depth, 1);
+    assert_eq!(tree[1].parent_pid, Some(4));
+    assert_eq!(tree[2].name, "Three   Spaces  B");
+    assert_eq!(tree[2].depth, 2);
+    assert_eq!(tree[2].parent_pid, Some(100));
+}
+
+#[test]
+fn fixture_tcpvcon_includes_ipv6_and_aggregates_exact_counts() {
+    let raw = fixture_bytes("tcpvcon.bin");
     let text = decode_bytes(&raw);
 
     let parsed = parse_tcpvcon_csv(&text);
     assert_eq!(parsed.total_raw_rows, 249);
-    assert_eq!(parsed.ipv4_raw_rows, 204);
-    assert_eq!(parsed.ipv6_raw_rows, 45);
+    assert_eq!(parsed.ipv4_raw_rows, 201);
+    assert_eq!(parsed.ipv6_raw_rows, 48);
     assert_eq!(
         parsed.rows.len(),
-        138,
-        "expected exact 138 aggregated endpoint rows"
+        146,
+        "expected exact 146 aggregated endpoint rows"
     );
 
     let sum_counts: usize = parsed.rows.iter().map(|r| r.count as usize).sum();
@@ -256,19 +334,19 @@ fn fixture_tcpvcon_real_includes_ipv6_and_aggregates_exact_counts() {
 
 #[test]
 fn fixture_psinfo_utf16_no_bom_parses_memory_and_cores() {
-    let raw = fixture_bytes("psinfo_utf16_real.bin");
+    let raw = fixture_bytes("psinfo_utf16.bin");
     assert_eq!(&raw[..4], &[b'S', 0, b'y', 0]);
     assert!(looks_like_utf16_le(&raw));
 
     let text = decode_bytes(&raw);
-    assert!(text.contains("System information for \\\\TEST-WORKSTATION:"));
-    assert!(text.contains("Registered owner:          testuser"));
+    assert!(text.contains("System information for \\\\CONTOSO-LAB:"));
+    assert!(text.contains("Registered owner:          Contoso User"));
 
     let hw = parse_psinfo(&text);
-    assert_eq!(hw.physical_memory_mb, Some(64672));
-    assert_eq!(hw.physical_memory_gb, Some(63.2));
-    assert_eq!(hw.logical_cores, Some(16));
-    assert!(hw.processor_model.contains("AMD Ryzen"));
+    assert_eq!(hw.physical_memory_mb, Some(32468));
+    assert_eq!(hw.physical_memory_gb, Some(31.7));
+    assert_eq!(hw.logical_cores, Some(12));
+    assert_eq!(hw.processor_model, "Contoso C9 1200X 12-Core Processor");
 }
 
 #[test]
@@ -296,7 +374,9 @@ fn non_ascii_exe_name_and_catalog_filter_do_not_panic() {
     assert_eq!(snap.tools[0].id, "pslist");
     assert_eq!(snap.tools[0].executable_name, "pslist64.exe");
 
+    let cleared = EnvGuard::set(&[ELEVATED_TEST_SWITCH]);
     let elev_snap = discover(&settings, true);
+    drop(cleared);
     assert_ne!(
         elev_snap.install_info.tools_directory,
         dir.to_string_lossy(),
@@ -353,6 +433,7 @@ fn elevated_discovery_rejects_all_user_writable_locations_and_allows_admin_fixed
         }
     }
 
+    let cleared = EnvGuard::set(&[ELEVATED_TEST_SWITCH]);
     let root = std::env::temp_dir().join(format!("syshub-elev-disc-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
@@ -465,6 +546,7 @@ fn elevated_discovery_rejects_all_user_writable_locations_and_allows_admin_fixed
     assert_eq!(elev_admin.tools.len(), 1);
     assert_eq!(elev_admin.tools[0].id, "procexp");
 
+    drop(cleared);
     #[cfg(feature = "test-elevated-custom-dir")]
     {
         let _env_guard = EnvGuard::set(&[(
@@ -533,6 +615,101 @@ My App (v2, x64)   5555   8  12  100   4096     0:00:12.500     0:05:00.000\r\n"
 }
 
 #[test]
+fn parsers_and_decoder_return_exact_values_for_edge_inputs() {
+    let endpoint =
+        |key: &str, protocol: &str, process_name: &str, pid, state: &str, count| EndpointRow {
+            key: key.to_string(),
+            protocol: protocol.to_string(),
+            process_name: process_name.to_string(),
+            pid,
+            state: state.to_string(),
+            local_address: "L".to_string(),
+            remote_address: "R".to_string(),
+            count,
+        };
+    for (csv, expected) in [
+        (
+            "TCP,A.EXE,4,*,L,R\ntcp,a.exe,4,*,L,R\n",
+            endpoint("TCP|a.exe|4|—|L|R", "TCP", "A.EXE", 4, "—", 2),
+        ),
+        (
+            "udpV6,B.exe,5,Bound,L,R\n",
+            endpoint("UDPV6|b.exe|5|Bound|L|R", "UDPV6", "B.exe", 5, "Bound", 1),
+        ),
+    ] {
+        assert_eq!(parse_tcpvcon_csv(csv).rows, [expected], "{csv:?}");
+    }
+
+    let stats = parse_pslist_stats(
+        "  Name Pid Pri Thd Hnd Priv CPU Time Elapsed Time\n\
+         first 7 8 3 40 500 0:00:01.000 0:01:00.000\n\
+         last 7 9 5 60 700 0:00:02.000 0:02:00.000\n\
+         9 8 1 1 100 0:00:01.000 0:01:00.000\n",
+    );
+    let last = PsListStat {
+        pid: 7,
+        name: "last".to_string(),
+        priority: 9,
+        threads: 5,
+        handles: 60,
+        private_kb: 700,
+        cpu_seconds: 2.0,
+        cpu_time: "0:00:02.000".to_string(),
+        elapsed_seconds: 120.0,
+    };
+    assert_eq!(stats, HashMap::from([(7, last)]));
+
+    let tree_row = |pid, parent_pid, depth, name: &str| PsListTreeRow {
+        pid,
+        parent_pid,
+        depth,
+        name: name.to_string(),
+        priority: 8,
+        threads: 3,
+        handles: 40,
+        virtual_kb: 900,
+        working_set_kb: 500,
+        private_kb: 100,
+    };
+    assert_eq!(
+        parse_pslist_tree(concat!(
+            "  Name Pid Pri Thd Hnd VM WS Priv\n",
+            "root 1 8 3 40 900 500 100\n",
+            "  child 2 8 3 40 900 500 100\n",
+            "\t\ttabs 3 8 3 40 900 500 100\n",
+        )),
+        [
+            tree_row(1, None, 0, "root"),
+            tree_row(2, Some(1), 1, "child"),
+            tree_row(3, None, 0, "tabs"),
+        ]
+    );
+
+    for (bytes, expected) in [
+        (&b""[..], ""),
+        (b"a", "a"),
+        (b"ab", "ab"),
+        (b"abc", "abc"),
+        ("é".as_bytes(), "é"),
+        ("表".as_bytes(), "表"),
+        (b"a\0", "a"),
+        (b"\xFF\xFE", ""),
+        (b"\xFF\xFEa", "\u{FFFD}"),
+        (b"Name  Pid\r\n", "Name  Pid\r\n"),
+        ("ツール — 🚀".as_bytes(), "ツール — 🚀"),
+        (b"\xEF\xBB\xBFName", "\u{FEFF}Name"),
+        (b"Name  Pid\r\n\0\0", "Name  Pid\r\n\0\0"),
+        (b"N\0a\0m\0e\0", "Name"),
+        (b"\xFF\xFEN\0a\0m\0e\0", "Name"),
+    ] {
+        assert_eq!(decode_bytes(bytes), expected, "decode_bytes({bytes:?})");
+        let mut decoder = StreamDecoder::new();
+        let streamed = decoder.push(bytes) + &decoder.finish();
+        assert_eq!(streamed, expected, "StreamDecoder {bytes:?}");
+    }
+}
+
+#[test]
 fn streaming_decoder_handles_mid_char_utf16_splits_idempotent_finish_and_oem() {
     let sample = "System info: 🚀 OK\r\n";
     let mut raw_utf16 = Vec::new();
@@ -568,11 +745,8 @@ fn streaming_decoder_handles_mid_char_utf16_splits_idempotent_finish_and_oem() {
     );
 }
 
-#[test]
-fn metrics_handles_pid_reuse_stale_tree_cache_pid4_gaps_and_null_unknowns() {
-    let mut state = ProcessMetricsState::new(4);
-
-    let make_stat = |pid: u32, name: &str, cpu_s: f64, elapsed_s: f64, priv_kb: u64| PsListStat {
+fn make_stat(pid: u32, name: &str, cpu_s: f64, elapsed_s: f64, priv_kb: u64) -> PsListStat {
+    PsListStat {
         pid,
         name: name.to_string(),
         priority: 8,
@@ -582,7 +756,12 @@ fn metrics_handles_pid_reuse_stale_tree_cache_pid4_gaps_and_null_unknowns() {
         cpu_seconds: cpu_s,
         cpu_time: format!("0:00:{cpu_s:06.3}"),
         elapsed_seconds: elapsed_s,
-    };
+    }
+}
+
+#[test]
+fn metrics_handles_pid_reuse_stale_tree_cache_pid4_gaps_and_null_unknowns() {
+    let mut state = ProcessMetricsState::new(4);
 
     let tree = vec![
         PsListTreeRow {
@@ -673,6 +852,367 @@ fn metrics_handles_pid_reuse_stale_tree_cache_pid4_gaps_and_null_unknowns() {
     let ev4 = state.ingest(&s4, None, "10:01:04".into(), 180, 2000);
     assert_eq!(ev4.system_cpu_percent, None);
     assert_eq!(ev4.rows.iter().find(|r| r.pid == 500).unwrap().cpu_percent, None);
+}
+
+#[test]
+fn metrics_rows_follow_exits_reuse_and_tree_changes() {
+    // (pid, name, CPU seconds, elapsed seconds)
+    type Stat = (u32, &'static str, f64, f64);
+    // (pid, parent, depth, working set)
+    type Tree = (u32, Option<u32>, u32, u64);
+    // (pid, generation, parent, depth, name, working set, CPU percent)
+    type Row<'a> = (
+        u32,
+        u32,
+        Option<u32>,
+        u32,
+        &'a str,
+        Option<u64>,
+        Option<f64>,
+    );
+    // The loop below adds System to every tick. Its clock gives each tick 2 s on 4 cores, so 2 CPU
+    // seconds are 25 %.
+    type Tick = (Vec<Stat>, Option<Vec<Tree>>, Vec<Row<'static>>);
+
+    let cases: Vec<(&str, Vec<Tick>)> = vec![
+        (
+            "a PID that exits is gone, and nothing old is left when it returns",
+            vec![
+                (
+                    vec![(10, "a", 1.0, 50.0), (20, "b", 1.0, 50.0)],
+                    Some(vec![(10, Some(4), 1, 100), (20, Some(4), 1, 200)]),
+                    vec![
+                        (10, 1, Some(4), 1, "a", Some(100), None),
+                        (20, 1, Some(4), 1, "b", Some(200), None),
+                    ],
+                ),
+                (
+                    vec![(20, "b", 3.0, 52.0)],
+                    None,
+                    vec![(20, 1, Some(4), 1, "b", Some(200), Some(25.0))],
+                ),
+                (
+                    vec![(10, "a", 2.0, 54.0), (20, "b", 3.0, 54.0)],
+                    None,
+                    vec![
+                        (20, 1, Some(4), 1, "b", Some(200), Some(0.0)),
+                        (10, 1, None, 0, "a", None, None),
+                    ],
+                ),
+            ],
+        ),
+        (
+            "a repeated PID in the tree keeps its first row",
+            vec![(
+                vec![(10, "a", 1.0, 50.0), (20, "b", 1.0, 50.0)],
+                Some(vec![
+                    (10, Some(4), 1, 100),
+                    (20, Some(10), 2, 200),
+                    (10, Some(20), 3, 999),
+                ]),
+                vec![
+                    (10, 1, Some(4), 1, "a", Some(100), None),
+                    (20, 1, Some(10), 2, "b", Some(200), None),
+                ],
+            )],
+        ),
+        (
+            "PIDs outside the tree come last, sorted by PID",
+            vec![(
+                vec![
+                    (900, "tree", 1.0, 50.0),
+                    (800, "tree", 1.0, 50.0),
+                    (950, "new", 1.0, 1.0),
+                    (30, "new", 1.0, 1.0),
+                    (850, "new", 1.0, 1.0),
+                    (20, "new", 1.0, 1.0),
+                    (40, "new", 1.0, 1.0),
+                ],
+                Some(vec![(900, Some(4), 1, 100), (800, Some(4), 1, 200)]),
+                vec![
+                    (900, 1, Some(4), 1, "tree", Some(100), None),
+                    (800, 1, Some(4), 1, "tree", Some(200), None),
+                    (20, 1, None, 0, "new", None, None),
+                    (30, 1, None, 0, "new", None, None),
+                    (40, 1, None, 0, "new", None, None),
+                    (850, 1, None, 0, "new", None, None),
+                    (950, 1, None, 0, "new", None, None),
+                ],
+            )],
+        ),
+        (
+            "a parent that exits leaves its child with no parent",
+            vec![
+                (
+                    vec![(10, "a", 1.0, 50.0), (20, "b", 1.0, 50.0)],
+                    Some(vec![(10, Some(4), 1, 100), (20, Some(10), 2, 200)]),
+                    vec![
+                        (10, 1, Some(4), 1, "a", Some(100), None),
+                        (20, 1, Some(10), 2, "b", Some(200), None),
+                    ],
+                ),
+                (
+                    vec![(20, "b", 1.0, 52.0)],
+                    None,
+                    vec![(20, 1, None, 2, "b", Some(200), Some(0.0))],
+                ),
+            ],
+        ),
+        (
+            "a new name is a new process, a new case is not",
+            vec![
+                (
+                    vec![(10, "Tool", 1.0, 50.0)],
+                    Some(vec![(10, Some(4), 1, 100)]),
+                    vec![(10, 1, Some(4), 1, "Tool", Some(100), None)],
+                ),
+                (
+                    vec![(10, "TOOL", 3.0, 52.0)],
+                    None,
+                    vec![(10, 1, Some(4), 1, "TOOL", Some(100), Some(25.0))],
+                ),
+                (
+                    vec![(10, "other", 5.0, 54.0)],
+                    None,
+                    vec![(10, 2, None, 0, "other", None, None)],
+                ),
+                (
+                    vec![(10, "other", 7.0, 56.0)],
+                    None,
+                    vec![(10, 2, None, 0, "other", None, Some(25.0))],
+                ),
+            ],
+        ),
+        (
+            "elapsed time that goes back is a new process",
+            vec![
+                (
+                    vec![(10, "a", 1.0, 50.0)],
+                    Some(vec![(10, Some(4), 1, 100)]),
+                    vec![(10, 1, Some(4), 1, "a", Some(100), None)],
+                ),
+                (
+                    vec![(10, "a", 3.0, 1.0)],
+                    None,
+                    vec![(10, 2, None, 0, "a", None, None)],
+                ),
+                (
+                    vec![(10, "a", 5.0, 3.0)],
+                    Some(vec![(10, Some(4), 1, 300)]),
+                    vec![(10, 2, Some(4), 1, "a", Some(300), Some(25.0))],
+                ),
+            ],
+        ),
+        (
+            "CPU time that goes back is a new process",
+            vec![
+                (
+                    vec![(10, "a", 5.0, 50.0)],
+                    Some(vec![(10, Some(4), 1, 100)]),
+                    vec![(10, 1, Some(4), 1, "a", Some(100), None)],
+                ),
+                (
+                    vec![(10, "a", 1.0, 52.0)],
+                    None,
+                    vec![(10, 2, None, 0, "a", None, None)],
+                ),
+                (
+                    vec![(10, "a", 3.0, 54.0)],
+                    None,
+                    vec![(10, 2, None, 0, "a", None, Some(25.0))],
+                ),
+            ],
+        ),
+        (
+            "elapsed time may go back by 0.5 s",
+            vec![
+                (
+                    vec![(10, "a", 1.0, 50.0)],
+                    Some(vec![(10, Some(4), 1, 100)]),
+                    vec![(10, 1, Some(4), 1, "a", Some(100), None)],
+                ),
+                (
+                    vec![(10, "a", 3.0, 49.5)],
+                    None,
+                    vec![(10, 1, Some(4), 1, "a", Some(100), Some(25.0))],
+                ),
+                (
+                    vec![(10, "a", 5.0, 48.75)],
+                    None,
+                    vec![(10, 2, None, 0, "a", None, None)],
+                ),
+            ],
+        ),
+        (
+            "CPU time may go back by 0.01 s",
+            vec![
+                (
+                    vec![(10, "a", 1.0, 50.0)],
+                    Some(vec![(10, Some(4), 1, 100)]),
+                    vec![(10, 1, Some(4), 1, "a", Some(100), None)],
+                ),
+                (
+                    vec![(10, "a", 0.99, 52.0)],
+                    None,
+                    vec![(10, 1, Some(4), 1, "a", Some(100), Some(0.0))],
+                ),
+                (
+                    vec![(10, "a", 0.97, 54.0)],
+                    None,
+                    vec![(10, 2, None, 0, "a", None, None)],
+                ),
+            ],
+        ),
+        (
+            "a CPU percent stops at 100",
+            vec![
+                (
+                    vec![(10, "a", 1.0, 50.0)],
+                    Some(vec![(10, Some(4), 1, 100)]),
+                    vec![(10, 1, Some(4), 1, "a", Some(100), None)],
+                ),
+                (
+                    vec![(10, "a", 11.0, 52.0)],
+                    None,
+                    vec![(10, 1, Some(4), 1, "a", Some(100), Some(100.0))],
+                ),
+            ],
+        ),
+        (
+            "Idle has no CPU percent",
+            vec![
+                (
+                    vec![(0, "Idle", 100.0, 50.0)],
+                    Some(vec![(0, None, 0, 8)]),
+                    vec![(0, 1, None, 0, "Idle", Some(8), None)],
+                ),
+                (
+                    vec![(0, "Idle", 102.0, 52.0)],
+                    None,
+                    vec![(0, 1, None, 0, "Idle", Some(8), None)],
+                ),
+            ],
+        ),
+        (
+            "no row is its own parent",
+            vec![(
+                vec![(10, "a", 1.0, 50.0)],
+                Some(vec![(10, Some(10), 1, 100)]),
+                vec![(10, 1, None, 1, "a", Some(100), None)],
+            )],
+        ),
+    ];
+
+    for (case, ticks) in cases {
+        let mut state = ProcessMetricsState::new(4);
+        for (tick, (mut stats, tree, rows)) in ticks.into_iter().enumerate() {
+            stats.push((4, "System", 10.0, 1000.0 + 2.0 * tick as f64));
+            let stats: HashMap<u32, PsListStat> = stats
+                .into_iter()
+                .map(|(pid, name, cpu_seconds, elapsed_seconds)| {
+                    let stat = PsListStat {
+                        pid,
+                        name: name.to_string(),
+                        priority: pid as i32 + 1,
+                        threads: pid + 2,
+                        handles: pid + 3,
+                        private_kb: u64::from(pid) + 4,
+                        cpu_seconds,
+                        cpu_time: format!("0:00:{cpu_seconds:06.3}"),
+                        elapsed_seconds,
+                    };
+                    (pid, stat)
+                })
+                .collect();
+            let tree = tree.map(|mut tree| {
+                tree.insert(0, (4, None, 0, 1));
+                tree.into_iter()
+                    .map(|(pid, parent_pid, depth, working_set_kb)| PsListTreeRow {
+                        pid,
+                        parent_pid,
+                        depth,
+                        name: String::new(),
+                        priority: 0,
+                        threads: 0,
+                        handles: 0,
+                        virtual_kb: 0,
+                        working_set_kb,
+                        private_kb: 0,
+                    })
+                    .collect()
+            });
+            let mut expected: Vec<Row> =
+                vec![(4, 1, None, 0, "System", Some(1), (tick > 0).then_some(0.0))];
+            expected.extend(rows);
+
+            let sent = state
+                .ingest(&stats, tree, "12:00:00".to_string(), 100, 2000)
+                .rows;
+            let actual: Vec<Row> = sent
+                .iter()
+                .map(|r| {
+                    let stat = &stats[&r.pid];
+                    assert_eq!(
+                        (r.priority, r.threads, r.handles, r.private_kb),
+                        (stat.priority, stat.threads, stat.handles, stat.private_kb),
+                        "{case}, tick {tick}"
+                    );
+                    assert_eq!(
+                        (r.cpu_seconds, &r.cpu_time, r.elapsed_seconds),
+                        (stat.cpu_seconds, &stat.cpu_time, stat.elapsed_seconds),
+                        "{case}, tick {tick}"
+                    );
+                    (
+                        r.pid,
+                        r.generation,
+                        r.parent_pid,
+                        r.depth,
+                        r.name.as_str(),
+                        r.working_set_kb,
+                        r.cpu_percent,
+                    )
+                })
+                .collect();
+            assert_eq!(actual, expected, "{case}, tick {tick}");
+        }
+    }
+}
+
+#[test]
+fn metrics_totals_leave_out_idle_and_name_the_five_largest_consumers() {
+    let private_mb = [
+        (0, "Idle", 1024),
+        (4, "System", 448),
+        (10, "a", 100),
+        (11, "b", 500),
+        (12, "c", 300),
+        (13, "d", 200),
+        (14, "e", 350),
+        (15, "f", 50),
+        (16, "B", 100),
+    ];
+    let stats = HashMap::from(
+        private_mb.map(|(pid, name, mb)| (pid, make_stat(pid, name, 0.0, 1.0, mb * 1024))),
+    );
+
+    let event = ProcessMetricsState::new(4).ingest(&stats, None, "12:00:00".to_string(), 100, 2000);
+
+    assert_eq!(event.total_private_gb, 2.0);
+    let top: Vec<(&str, f64)> = event
+        .top_private_consumers
+        .iter()
+        .map(|bar| (bar.label.as_str(), bar.value_mb))
+        .collect();
+    assert_eq!(
+        top,
+        [
+            ("b", 600.0),
+            ("e", 350.0),
+            ("c", 300.0),
+            ("d", 200.0),
+            ("a", 100.0)
+        ]
+    );
 }
 
 #[test]
@@ -800,7 +1340,7 @@ fn settings_migration_corrupt_backup_and_reread_before_patch() {
         "null/wrong-type field must NOT quarantine whole settings.json"
     );
     assert_eq!(lenient_store.current().theme, "Default");
-    assert!(lenient_store.current().auto_accept_eula);
+    assert!(!lenient_store.current().auto_accept_eula);
     assert!(lenient_store.current().minimize_to_tray);
     assert!(!lenient_store.current().pinned_tool_ids.is_empty());
     assert_eq!(
@@ -878,7 +1418,7 @@ fn settings_migration_corrupt_backup_and_reread_before_patch() {
 }
 
 #[test]
-fn wave1_decoder_dbcs_shift_jis_and_psinfo_commas_and_gb() {
+fn decoder_dbcs_shift_jis_and_psinfo_commas_and_gb() {
     // Shift-JIS 0x95 0x5C is '表' (0x5C is ASCII '\', which breaks byte-by-byte OEM decoding!)
     assert_eq!(decode_bytes_with_oem_codepage(&[0x95, 0x5C], 932), "表");
     assert_eq!(
@@ -909,7 +1449,7 @@ fn wave1_decoder_dbcs_shift_jis_and_psinfo_commas_and_gb() {
 }
 
 #[test]
-fn wave1_system_exe_paths_wt_quoting_and_elevated_binary_guards() {
+fn system_exe_paths_wt_quoting_and_elevated_binary_guards() {
     let cmd_exe = resolve_cmd_exe();
     let explorer_exe = resolve_explorer_exe();
     let sys_dir = system_directory();
@@ -987,7 +1527,7 @@ fn wave1_system_exe_paths_wt_quoting_and_elevated_binary_guards() {
 
     assert_eq!(
         find_windows_terminal_exe_in(true, Some(&prog_files), Some(&root.join("local")), false),
-        Some(wt_pkg.join("wt.exe"))
+        None
     );
     assert_eq!(
         find_winget_exe_in(
@@ -1042,7 +1582,7 @@ fn wave1_system_exe_paths_wt_quoting_and_elevated_binary_guards() {
 }
 
 #[test]
-fn wave1_discovery_empty_folder_skip_machine_winget_and_custom_dir_honesty() {
+fn discovery_empty_folder_skip_machine_winget_and_custom_dir_honesty() {
     let root = std::env::temp_dir().join(format!("syshub-disc-honest-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let pf = root.join("ProgramFiles");
@@ -1142,7 +1682,7 @@ fn wave1_discovery_empty_folder_skip_machine_winget_and_custom_dir_honesty() {
 }
 
 #[test]
-fn wave1_acquire_exit_codes_edition_planning_and_cli_parsing() {
+fn acquire_exit_codes_edition_planning_and_cli_parsing() {
     assert!(is_winget_already_up_to_date(0x8A15002Bu32 as i32));
     assert!(is_winget_already_up_to_date(-1978335189));
     assert!(!is_winget_already_up_to_date(0));
@@ -1179,7 +1719,7 @@ fn wave1_acquire_exit_codes_edition_planning_and_cli_parsing() {
 }
 
 #[test]
-fn wave1_swarm_dbcs_decode_cp932_cp936_and_split_utf8() {
+fn dbcs_decode_cp932_cp936_and_split_utf8() {
     fn assert_all_chunkings(bytes: &[u8], cp: u32, expected: &str) {
         assert_eq!(
             decode_bytes_with_oem_codepage(bytes, cp),
@@ -1222,7 +1762,7 @@ fn wave1_swarm_dbcs_decode_cp932_cp936_and_split_utf8() {
 }
 
 #[test]
-fn wave1_swarm_acquire_attempt_success_and_relative_path_guard() {
+fn acquire_attempt_success_and_relative_path_guard() {
     assert!(did_attempt_succeed(
         AcquireEdition::Auto,
         false,
@@ -1294,7 +1834,7 @@ fn wave1_swarm_acquire_attempt_success_and_relative_path_guard() {
 }
 
 #[test]
-fn wave1_swarm_psinfo_units_wt_metachars_and_manifest_missing_exe() {
+fn psinfo_units_wt_metachars_and_manifest_missing_exe() {
     let hw_kb = parse_psinfo("Physical memory:           16,777,216 KB\r\n");
     assert_eq!(hw_kb.physical_memory_mb, Some(16384));
     assert_eq!(hw_kb.physical_memory_gb, Some(16.0));
@@ -1320,7 +1860,7 @@ fn wave1_swarm_psinfo_units_wt_metachars_and_manifest_missing_exe() {
         "expected double-quoted pipe path for cmd /k safety: {pipe_params}"
     );
 
-    let root = std::env::temp_dir().join(format!("syshub-swarm-misc-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("syshub-misc-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let tools_dir = root.join("tools");
     fs::create_dir_all(&tools_dir).unwrap();
@@ -1360,7 +1900,7 @@ fn wave1_swarm_psinfo_units_wt_metachars_and_manifest_missing_exe() {
     };
     let mut admin_snap = discover_in_env(&HubSettings::default(), false, &sim_env);
     let admin_snap_clone = admin_snap.clone();
-    let prep = prepare_tool_launch_with_retry_in_roots(
+    let prep = prepare_tool_launch_by_rule(
         "pslist",
         &mut admin_snap,
         &HubSettings::default(),
@@ -1368,8 +1908,7 @@ fn wave1_swarm_psinfo_units_wt_metachars_and_manifest_missing_exe() {
         Some(true),
         "",
         true,
-        Some(&sim_pf),
-        None,
+        &rule_with_roots(Some(&sim_pf), None),
         || admin_snap_clone.clone(),
     )
     .expect("prepare elevated terminal launch for admin-protected tool");
@@ -1418,7 +1957,7 @@ fn wave1_swarm_psinfo_units_wt_metachars_and_manifest_missing_exe() {
 }
 
 #[test]
-fn wave4_known_folders_runas_trust_manifest_containment_eula_keys_and_validation() {
+fn known_folders_runas_trust_manifest_containment_eula_keys_and_validation() {
     let real_pf = program_files_directory().expect("FOLDERID_ProgramFiles");
     let real_pf86 = program_files_x86_directory().expect("FOLDERID_ProgramFilesX86");
     let real_local = local_app_data_directory().expect("FOLDERID_LocalAppData");
@@ -1426,7 +1965,7 @@ fn wave4_known_folders_runas_trust_manifest_containment_eula_keys_and_validation
     assert!(real_pf86.is_dir());
     assert!(real_local.is_dir());
 
-    let root = std::env::temp_dir().join(format!("syshub-wave4-sec-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("syshub-sec-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let pf = root.join("PF");
     let pf86 = root.join("PF86");
@@ -1446,31 +1985,17 @@ fn wave4_known_folders_runas_trust_manifest_containment_eula_keys_and_validation
         fs::write(d.join("pslist.exe"), b"MZ").unwrap();
     }
 
-    assert!(is_path_in_admin_protected_root(
-        &store_tools.join("pslist.exe"),
-        Some(&pf),
-        Some(&pf86)
-    ));
-    assert!(is_path_in_admin_protected_root(
-        &winget_pkg.join("pslist.exe"),
-        Some(&pf),
-        Some(&pf86)
-    ));
-    assert!(is_path_in_admin_protected_root(
-        &pf_sys.join("pslist.exe"),
-        Some(&pf),
-        Some(&pf86)
-    ));
-    assert!(is_path_in_admin_protected_root(
-        &pf86_sys.join("pslist.exe"),
-        Some(&pf),
-        Some(&pf86)
-    ));
-    assert!(!is_path_in_admin_protected_root(
-        &user_custom.join("pslist.exe"),
-        Some(&pf),
-        Some(&pf86)
-    ));
+    let rule = rule_with_roots(Some(&pf), Some(&pf86));
+    for (folder, accepted) in [
+        (&store_tools, true),
+        (&winget_pkg, true),
+        (&pf_sys, true),
+        (&pf86_sys, true),
+        (&user_custom, false),
+    ] {
+        let tool = folder.join("pslist.exe");
+        assert_eq!(rule.check(&tool, TOOLS).is_ok(), accepted, "{}", tool.display());
+    }
 
     let elev_default_settings = HubSettings {
         custom_tools_directory: user_custom.to_string_lossy().into_owned(),
@@ -1491,7 +2016,7 @@ fn wave4_known_folders_runas_trust_manifest_containment_eula_keys_and_validation
         },
     );
     let custom_snap_clone = custom_snap.clone();
-    let err = prepare_tool_launch_with_retry_in_roots(
+    let err = prepare_tool_launch_by_rule(
         "pslist",
         &mut custom_snap,
         &elev_default_settings,
@@ -1499,8 +2024,7 @@ fn wave4_known_folders_runas_trust_manifest_containment_eula_keys_and_validation
         None,
         "",
         false,
-        Some(&pf),
-        Some(&pf86),
+        &rule,
         || custom_snap_clone.clone(),
     )
     .expect_err("defaultRunElevated on customToolsDirectory must be rejected");
@@ -1655,7 +2179,7 @@ fn wave4_known_folders_runas_trust_manifest_containment_eula_keys_and_validation
         },
     );
     let pf_sys_snap_clone = pf_sys_snap.clone();
-    let cmd_prep = prepare_tool_launch_with_retry_in_roots(
+    let cmd_prep = prepare_tool_launch_by_rule(
         "pslist",
         &mut pf_sys_snap,
         &no_wt_settings,
@@ -1663,8 +2187,7 @@ fn wave4_known_folders_runas_trust_manifest_containment_eula_keys_and_validation
         Some(true),
         "",
         true,
-        Some(&pf),
-        Some(&pf86),
+        &rule,
         || pf_sys_snap_clone.clone(),
     )
     .expect("non-WT elevated launch for admin-protected tool");
@@ -1686,10 +2209,10 @@ fn wave4_known_folders_runas_trust_manifest_containment_eula_keys_and_validation
 }
 
 #[test]
-fn wave4_ntfs_junction_blocked_for_settings_quarantine_and_logs() {
+fn ntfs_junction_blocked_for_settings_quarantine_and_logs() {
     use syshub_runner::supervise::{CancelSignal, Supervisor};
 
-    let root = std::env::temp_dir().join(format!("syshub-wave4-junc-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("syshub-junc-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let outside = root.join("outside_protected");
     let fake_local = root.join("fake_local");
@@ -1748,8 +2271,480 @@ fn wave4_ntfs_junction_blocked_for_settings_quarantine_and_logs() {
     let _ = fs::remove_dir_all(&root);
 }
 
+fn synthetic_system_env() -> SystemEnvValues {
+    SystemEnvValues {
+        system_root: PathBuf::from(r"C:\RealWin"),
+        system_drive: "C:".to_string(),
+        com_spec: PathBuf::from(r"C:\RealWin\System32\cmd.exe"),
+        path_ext: ".COM;.EXE;.BAT;.CMD".to_string(),
+        system_path: r"C:\RealWin\System32;C:\RealWin".to_string(),
+        program_files: Some(PathBuf::from(r"C:\RealPF")),
+        program_files_x86: Some(PathBuf::from(r"C:\RealPF86")),
+        program_w6432: Some(PathBuf::from(r"C:\RealPF")),
+        common_program_files: Some(PathBuf::from(r"C:\RealPF\Common Files")),
+        common_program_files_x86: Some(PathBuf::from(r"C:\RealPF86\Common Files")),
+        common_program_w6432: Some(PathBuf::from(r"C:\RealPF\Common Files")),
+        program_data: Some(PathBuf::from(r"C:\RealData")),
+        system_temp: Some(PathBuf::from(r"C:\RealWin\Temp")),
+    }
+}
+
+fn elevated_env_block(
+    runner_is_elevated: bool,
+    vars: &[(&str, &str)],
+) -> Option<Vec<u16>> {
+    elevated_environment_block_with_system(
+        runner_is_elevated,
+        vars.iter()
+            .map(|&(name, value)| (OsString::from(name), OsString::from(value))),
+        &synthetic_system_env(),
+    )
+}
+
 #[test]
-fn wave5_legacy_settings_io_lock_preserves_migration_retry() {
+fn elevated_environment_allowlist_drops_unlisted_and_uses_windows_system_paths() {
+    let vars = [
+        ("=C:", r"C:\work"),
+        ("ALLUSERSPROFILE", r"C:\Spoofed\AllUsers"),
+        ("APPDATA", r"C:\Users\user\AppData\Roaming"),
+        ("ASPNETCORE_HOSTINGSTARTUPASSEMBLIES", "Evil"),
+        ("COMPUTERNAME", "WORKSTATION"),
+        ("COMPlus", "dropped"),
+        ("ComPlus_Version", "v4"),
+        ("ComSpec", r"C:\Spoofed\evil.exe"),
+        ("CommonProgramFiles", r"C:\Spoofed\Common"),
+        ("CommonProgramFiles(Arm)", r"C:\Spoofed\CommonArm"),
+        ("CommonProgramFiles(x86)", r"C:\Spoofed\Common86"),
+        ("CommonProgramW6432", r"C:\Spoofed\Common64"),
+        ("CORECLR_ENABLE_PROFILING", "1"),
+        ("COREHOST_TRACE", "1"),
+        ("COR_ENABLE_PROFILING", "1"),
+        ("COR_PROFILER", "{0}"),
+        ("DOTNET_STARTUP_HOOKS", r"C:\planted.dll"),
+        ("HOMEDRIVE", "C:"),
+        ("HOMEPATH", r"\Users\user"),
+        ("LOCALAPPDATA", r"C:\Users\user\AppData\Local"),
+        ("LOGONSERVER", r"\\WORKSTATION"),
+        ("MY_CUSTOM_VAR", "dropped"),
+        ("NUMBER_OF_PROCESSORS", "16"),
+        ("OS", "Windows_NT"),
+        ("PATH", r"C:\EvilBin;C:\RealWin\System32"),
+        ("PATHEXT", ".EVIL;.EXE"),
+        ("PROCESSOR_ARCHITECTURE", "AMD64"),
+        ("PROCESSOR_LEVEL", "25"),
+        ("PUBLIC", r"C:\Users\Public"),
+        ("ProgramData", r"C:\Spoofed\Data"),
+        ("ProgramFiles", r"C:\Spoofed\PF"),
+        ("ProgramFiles(Arm)", r"C:\Spoofed\PFArm"),
+        ("ProgramFiles(x86)", r"C:\Spoofed\PF86"),
+        ("ProgramW6432", r"C:\Spoofed\PF64"),
+        ("SESSIONNAME", "Console"),
+        ("SYSHUB_HEADLESS_NO_ACTIVATE", "1"),
+        ("SYSHUB_NO_ACTIVATE", "1"),
+        ("SYSHUB_DEMO_STARTED", "dropped"),
+        ("SYSHUB_DEMO_INSPECT_PID", "dropped"),
+        ("SYSHUB_DEMO_INSPECT_COMMAND", "dropped"),
+        ("SYSHUB_UNLISTED", "dropped"),
+        ("SystemDrive", "Z:"),
+        ("SystemRoot", r"C:\Spoofed\Win"),
+        ("TEMP", r"C:\Spoofed\Temp"),
+        ("TMP", r"C:\Spoofed\Tmp"),
+        ("USERDOMAIN", "WORKGROUP"),
+        ("USERDOMAIN_ROAMINGPROFILE", "WORKGROUP"),
+        ("USERNAME", "user"),
+        ("USERPROFILE", r"C:\Users\user"),
+        ("_NT_SYMBOL_PATH", r"srv*\\evil\sym*https://evil"),
+        ("coreclr_profiler", "{0}"),
+        ("os", "SpoofedDuplicate"),
+        ("windir", r"C:\Spoofed\Windir"),
+    ];
+
+    let sys = synthetic_system_env();
+    let pairs = elevated_environment_pairs_with_system(
+        vars.iter()
+            .map(|&(name, value)| (OsString::from(name), OsString::from(value))),
+        &sys,
+    );
+    let as_strings: Vec<(String, String)> = pairs
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+
+    let expected = vec![
+        ("ALLUSERSPROFILE", r"C:\RealData"),
+        ("APPDATA", r"C:\Users\user\AppData\Roaming"),
+        ("CommonProgramFiles", r"C:\RealPF\Common Files"),
+        ("CommonProgramFiles(x86)", r"C:\RealPF86\Common Files"),
+        ("CommonProgramW6432", r"C:\RealPF\Common Files"),
+        ("COMPUTERNAME", "WORKSTATION"),
+        ("ComSpec", r"C:\RealWin\System32\cmd.exe"),
+        ("HOMEDRIVE", "C:"),
+        ("HOMEPATH", r"\Users\user"),
+        ("LOCALAPPDATA", r"C:\Users\user\AppData\Local"),
+        ("LOGONSERVER", r"\\WORKSTATION"),
+        ("NUMBER_OF_PROCESSORS", "16"),
+        ("OS", "Windows_NT"),
+        ("PATH", r"C:\RealWin\System32;C:\RealWin"),
+        ("PATHEXT", ".COM;.EXE;.BAT;.CMD"),
+        ("PROCESSOR_ARCHITECTURE", "AMD64"),
+        ("PROCESSOR_LEVEL", "25"),
+        ("ProgramData", r"C:\RealData"),
+        ("ProgramFiles", r"C:\RealPF"),
+        ("ProgramFiles(x86)", r"C:\RealPF86"),
+        ("ProgramW6432", r"C:\RealPF"),
+        ("PUBLIC", r"C:\Users\Public"),
+        ("SESSIONNAME", "Console"),
+        ("SYSHUB_HEADLESS_NO_ACTIVATE", "1"),
+        ("SYSHUB_NO_ACTIVATE", "1"),
+        ("SystemDrive", "C:"),
+        ("SystemRoot", r"C:\RealWin"),
+        ("TEMP", r"C:\RealWin\Temp"),
+        ("TMP", r"C:\RealWin\Temp"),
+        ("USERDOMAIN", "WORKGROUP"),
+        ("USERDOMAIN_ROAMINGPROFILE", "WORKGROUP"),
+        ("USERNAME", "user"),
+        ("USERPROFILE", r"C:\Users\user"),
+        ("windir", r"C:\RealWin"),
+    ];
+    let expected_owned: Vec<(String, String)> = expected
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    assert_eq!(as_strings, expected_owned);
+
+    assert!(elevated_env_block(true, &vars).is_some());
+    assert_eq!(elevated_env_block(false, &vars), None);
+    assert_eq!(elevated_env_block(false, &[]), None);
+}
+
+const SETTINGS_WITH_EULA_OFF: &str = r#"{"theme":"Dark","autoAcceptEula":false}"#;
+
+fn corrupted_settings_contents() -> [(&'static str, Vec<u8>); 4] {
+    let valid = SETTINGS_WITH_EULA_OFF.as_bytes();
+    [
+        ("truncated", valid[..valid.len() - 1].to_vec()),
+        ("emptied", Vec::new()),
+        ("zero-filled", vec![0; valid.len()]),
+        ("not-an-object", b"[]".to_vec()),
+    ]
+}
+
+fn assert_recovered_with_eula_off(settings_path: &std::path::Path, store: &SettingsStore, case: &str) {
+    let expected = HubSettings {
+        auto_accept_eula: false,
+        ..Default::default()
+    };
+    assert_eq!(store.current(), &expected, "{case}: reported settings");
+    let written: serde_json::Value =
+        serde_json::from_slice(&fs::read(settings_path).unwrap()).unwrap();
+    assert_eq!(written["autoAcceptEula"], false, "{case}: written settings");
+    assert_eq!(written["theme"], "Default", "{case}: written settings");
+    let restarted = SettingsStore::open_at(settings_path.to_path_buf(), None);
+    assert_eq!(restarted.current(), &expected, "{case}: settings after a restart");
+}
+
+#[test]
+fn corrupt_settings_file_is_quarantined_and_leaves_eula_acceptance_off() {
+    let root = std::env::temp_dir().join(format!("syshub-corrupt-cur-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+
+    for (case, corrupt) in corrupted_settings_contents() {
+        let dir = root.join(case);
+        fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("settings.json");
+        fs::write(&settings, SETTINGS_WITH_EULA_OFF).unwrap();
+        let before = SettingsStore::open_at(settings.clone(), None);
+        assert_eq!(before.current().theme, "Dark");
+        assert!(!before.current().auto_accept_eula);
+
+        fs::write(&settings, &corrupt).unwrap();
+        let store = SettingsStore::open_at(settings.clone(), None);
+
+        assert_recovered_with_eula_off(&settings, &store, case);
+        assert_eq!(fs::read(dir.join("settings.json.bad")).unwrap(), corrupt, "{case}");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn corrupt_legacy_settings_file_is_kept_and_leaves_eula_acceptance_off() {
+    let root = std::env::temp_dir().join(format!("syshub-corrupt-leg-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+
+    for (case, corrupt) in corrupted_settings_contents() {
+        let dir = root.join(case);
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("legacy.json");
+        let settings = dir.join("settings.json");
+        fs::write(&legacy, &corrupt).unwrap();
+
+        let store = SettingsStore::open_at(settings.clone(), Some(legacy.clone()));
+
+        assert_recovered_with_eula_off(&settings, &store, case);
+        assert_eq!(fs::read(&legacy).unwrap(), corrupt, "{case}");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn missing_settings_file_beside_a_quarantined_one_leaves_eula_acceptance_off() {
+    let root = std::env::temp_dir().join(format!("syshub-only-bad-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+
+    let legacy_true = Some(r#"{"autoAcceptEula":true}"#);
+    for (case, legacy_contents, bad_file_is_dangling_link) in [
+        ("no-legacy-file", None, false),
+        ("legacy-file-says-true", legacy_true, false),
+        ("dangling-link", None, true),
+        ("dangling-link-and-legacy-file-says-true", legacy_true, true),
+    ] {
+        let dir = root.join(case);
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("legacy.json");
+        if let Some(contents) = legacy_contents {
+            fs::write(&legacy, contents).unwrap();
+        }
+        let settings = dir.join("settings.json");
+        fs::write(&settings, "{").unwrap();
+        let _ = SettingsStore::open_at(settings.clone(), None);
+        fs::remove_file(&settings).unwrap();
+        if bad_file_is_dangling_link {
+            let bad = dir.join("settings.json.bad");
+            let target = dir.join("target");
+            fs::remove_file(&bad).unwrap();
+            fs::create_dir(&target).unwrap();
+            let mklink = std::process::Command::new(resolve_cmd_exe())
+                .args(["/d", "/c", "mklink", "/J"])
+                .args([&bad, &target])
+                .output()
+                .unwrap();
+            assert!(mklink.status.success(), "{case}: mklink /J");
+            fs::remove_dir(&target).unwrap();
+            assert!(!bad.exists() && fs::symlink_metadata(&bad).is_ok(), "{case}: link");
+        }
+
+        let store = SettingsStore::open_at(settings.clone(), Some(legacy));
+
+        assert_recovered_with_eula_off(&settings, &store, case);
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn save_after_an_unreadable_edit_turns_eula_acceptance_off() {
+    let root = std::env::temp_dir().join(format!("syshub-bad-edit-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+
+    type Save = fn(&mut SettingsStore) -> Result<HubSettings, String>;
+    let saves: [(&str, Save, bool); 4] = [
+        (
+            "patch",
+            |store| store.patch(&SettingsPatch { minimize_to_tray: Some(true), ..Default::default() }),
+            false,
+        ),
+        ("pin", |store| store.set_pinned("handle", true), false),
+        ("recent", |store| store.record_recent("handle"), false),
+        (
+            "patch-to-true",
+            |store| store.patch(&SettingsPatch { auto_accept_eula: Some(true), ..Default::default() }),
+            true,
+        ),
+    ];
+    let edit = Some(r#"{"theme":"Dark","autoAcceptEula":false,}"#);
+    for (files, settings_contents, bad_contents, stays_on) in [
+        ("unreadable", edit, None, false),
+        ("quarantined-by-a-save-that-then-failed", None, edit, false),
+        ("deleted", None, None, true),
+    ] {
+        for (save_name, save, turns_on) in saves {
+            let case = format!("{files}-{save_name}");
+            let dir = root.join(&case);
+            fs::create_dir_all(&dir).unwrap();
+            let settings = dir.join("settings.json");
+            fs::write(&settings, r#"{"theme":"Dark","autoAcceptEula":true}"#).unwrap();
+            let mut store = SettingsStore::open_at(settings.clone(), None);
+            assert!(store.current().auto_accept_eula, "{case}: before the edit");
+
+            fs::remove_file(&settings).unwrap();
+            if let Some(contents) = settings_contents {
+                fs::write(&settings, contents).unwrap();
+            }
+            if let Some(contents) = bad_contents {
+                fs::write(dir.join("settings.json.bad"), contents).unwrap();
+            }
+            let saved = save(&mut store).unwrap();
+
+            let accepted = stays_on || turns_on;
+            assert_eq!(saved.auto_accept_eula, accepted, "{case}: reported");
+            assert_eq!(saved.theme, "Dark", "{case}: other settings");
+            let written: serde_json::Value =
+                serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+            assert_eq!(written["autoAcceptEula"], accepted, "{case}: written");
+            let restarted = SettingsStore::open_at(settings, None);
+            assert_eq!(restarted.current(), &saved, "{case}: after a restart");
+        }
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn only_json_true_or_a_missing_key_turns_eula_acceptance_on() {
+    let dir = std::env::temp_dir().join(format!("syshub-eula-type-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let settings = dir.join("settings.json");
+
+    for (contents, accepted) in [
+        (r#"{"theme":"Dark"}"#, true),
+        (r#"{"theme":"Dark","autoAcceptEula":true}"#, true),
+        (r#"{"theme":"Dark","autoAcceptEula":false}"#, false),
+        (r#"{"theme":"Dark","autoAcceptEula":"false"}"#, false),
+        (r#"{"theme":"Dark","autoAcceptEula":"true"}"#, false),
+        (r#"{"theme":"Dark","autoAcceptEula":0}"#, false),
+        (r#"{"theme":"Dark","autoAcceptEula":1}"#, false),
+        (r#"{"theme":"Dark","autoAcceptEula":null}"#, false),
+    ] {
+        fs::write(&settings, contents).unwrap();
+        let mut store = SettingsStore::open_at(settings.clone(), None);
+        assert_eq!(store.current().auto_accept_eula, accepted, "{contents}: reported");
+        assert_eq!(store.current().theme, "Dark", "{contents}: other settings");
+
+        store.record_recent("handle").unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(written["autoAcceptEula"], accepted, "{contents}: next save");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_keys_are_read_in_any_letter_case_and_saved_in_the_exact_one() {
+    let dir = std::env::temp_dir().join(format!("syshub-key-case-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let settings = dir.join("settings.json");
+    fs::write(
+        &settings,
+        r#"{"THEME":"Dark","BackDrop":"Mica","autoaccepteula":false,"defaultrunelevated":true,
+            "PREFERWINDOWSTERMINAL":false,"minimizeToTRAY":true,"customtoolsdirectory":"D:\\Tools",
+            "pinnedToolIDs":["procmon"],"recenttoolids":["handle"],
+            "futureKey":{"nested":42},"autoAcceptEulas":true}"#,
+    )
+    .unwrap();
+
+    let mut store = SettingsStore::open_at(settings.clone(), None);
+    let unknown_keys = [("futureKey", json!({"nested": 42})), ("autoAcceptEulas", json!(true))];
+    assert_eq!(
+        store.current(),
+        &HubSettings {
+            theme: "Dark".to_string(),
+            backdrop: "Mica".to_string(),
+            auto_accept_eula: false,
+            default_run_elevated: true,
+            prefer_windows_terminal: false,
+            minimize_to_tray: true,
+            custom_tools_directory: r"D:\Tools".to_string(),
+            pinned_tool_ids: vec!["procmon".to_string()],
+            recent_tool_ids: vec!["handle".to_string()],
+            extra: unknown_keys.map(|(key, value)| (key.to_string(), value)).into(),
+        }
+    );
+
+    store.set_pinned("tcpview", true).unwrap();
+    let written: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(
+        written,
+        json!({
+            "theme": "Dark",
+            "backdrop": "Mica",
+            "autoAcceptEula": false,
+            "defaultRunElevated": true,
+            "preferWindowsTerminal": false,
+            "minimizeToTray": true,
+            "customToolsDirectory": r"D:\Tools",
+            "pinnedToolIds": ["procmon", "tcpview"],
+            "recentToolIds": ["handle"],
+            "futureKey": {"nested": 42},
+            "autoAcceptEulas": true,
+        })
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exact_eula_key_wins_over_variants_and_a_typed_false_wins_between_variants() {
+    let dir = std::env::temp_dir().join(format!("syshub-eula-case-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let settings = dir.join("settings.json");
+    let legacy = dir.join("legacy.json");
+
+    for (contents, accepted) in [
+        (r#"{"autoaccepteula":false}"#, false),
+        (r#"{"autoaccepteula":"false"}"#, false),
+        (r#"{"AUTOACCEPTEULA":true}"#, true),
+        (r#"{"autoAcceptEula":true,"autoaccepteula":false}"#, true),
+        (r#"{"AUTOACCEPTEULA":true,"autoAcceptEula":false,"autoaccepteula":true}"#, false),
+        (r#"{"AutoAcceptEula":true,"autoaccepteula":false}"#, false),
+        (r#"{"AUTOACCEPTEULA":true,"AutoAcceptEula":false}"#, false),
+    ] {
+        fs::write(&legacy, contents).unwrap();
+        for migrated in [false, true] {
+            let case = format!("{contents}, migrated: {migrated}");
+            fs::write(&settings, contents).unwrap();
+            if migrated {
+                fs::remove_file(&settings).unwrap();
+            }
+            let mut store = SettingsStore::open_at(settings.clone(), Some(legacy.clone()));
+            assert_eq!(store.current().auto_accept_eula, accepted, "{case}: reported");
+
+            store
+                .patch(&SettingsPatch { auto_accept_eula: Some(!accepted), ..Default::default() })
+                .unwrap();
+            let written: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+            let spellings: Vec<_> = written
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case("autoAcceptEula"))
+                .map(|(key, value)| (key.as_str(), value.as_bool()))
+                .collect();
+            assert_eq!(spellings, [("autoAcceptEula", Some(!accepted))], "{case}: saved");
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn first_start_without_a_settings_file_turns_eula_acceptance_on() {
+    let dir = std::env::temp_dir().join(format!("syshub-first-start-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let settings = dir.join("settings.json");
+    let store = SettingsStore::open_at(settings.clone(), Some(dir.join("legacy.json")));
+    assert_eq!(store.current(), &HubSettings::default());
+    assert!(store.current().auto_accept_eula);
+    let written: serde_json::Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(written["autoAcceptEula"], true);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn legacy_settings_io_lock_preserves_migration_retry() {
     use std::os::windows::fs::OpenOptionsExt;
 
     let dir = std::env::temp_dir().join(format!("syshub-st5-mig-{}", std::process::id()));
@@ -1784,7 +2779,7 @@ fn wave5_legacy_settings_io_lock_preserves_migration_retry() {
 }
 
 #[test]
-fn wave5_feature2_process_inspector_parsers_and_classification() {
+fn process_inspector_parsers_and_classification() {
     let my_pid = std::process::id();
     assert_eq!(classify_process(0, my_pid, None), ProcessClass::Invalid);
     assert!(classify_process(4, my_pid, None).is_protected());
@@ -1900,7 +2895,6 @@ app.exe,1234,HOST\\user,0x00000010,File,,\\Device\\ConDrv,SYNCHRONIZE\r\n";
     assert!(cmds_auto.dlls.contains("-accepteula"));
     assert!(cmds_auto.handles.contains("-accepteula"));
     assert!(cmds_auto.kill.contains("-accepteula"));
-    assert_eq!(cmds_auto.kill_tree, "pskill.exe -t -nobanner -accepteula 4242");
 
     let cmds_no_auto = build_inspect_cli_commands(4242, Some(r"C:\App\a.exe"), false);
     assert!(!cmds_no_auto.signature.as_deref().unwrap().contains("accepteula"));
@@ -1910,7 +2904,7 @@ app.exe,1234,HOST\\user,0x00000010,File,,\\Device\\ConDrv,SYNCHRONIZE\r\n";
 }
 
 #[test]
-fn wave5_inspect_parsers_keep_rows_when_cmdline_or_handle_contains_error_substrings() {
+fn inspect_parsers_keep_rows_when_cmdline_or_handle_contains_error_substrings() {
     let dlls_tricky = "\
 ------------------------------------------------------------------------------\r\n\
 cmd.exe pid: 9876\r\n\
@@ -1979,7 +2973,7 @@ cmd.exe,9876,HOST\\user,0x0000000C,File,R,C:\\Temp\\no matching handles found.tx
 }
 
 #[test]
-fn wave5_sigcheck_spawn_failure_returns_facet_error_keeping_overview_usable() {
+fn sigcheck_spawn_failure_returns_facet_error_keeping_overview_usable() {
     use syshub_runner::supervise::{CancelSignal, Supervisor};
 
     let dir = std::env::temp_dir().join(format!("syshub-sigfail-{}", std::process::id()));
@@ -2036,7 +3030,7 @@ fn wave5_sigcheck_spawn_failure_returns_facet_error_keeping_overview_usable() {
 }
 
 #[test]
-fn wave6c_settings_locked_legacy_write_guard_and_st4_failsafe_eula() {
+fn settings_locked_legacy_write_guard_and_failsafe_eula() {
     use std::os::windows::fs::OpenOptionsExt;
 
     let dir = std::env::temp_dir().join(format!("syshub-w6c-settings-{}", std::process::id()));
@@ -2143,7 +3137,7 @@ fn wave6c_settings_locked_legacy_write_guard_and_st4_failsafe_eula() {
 }
 
 #[test]
-fn wave6c_ancestor_pid_protection_walks_process_tree() {
+fn ancestor_pid_protection_walks_process_tree() {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -2448,4 +3442,609 @@ bad.exe,1234,HOST\\user,0x1.exe,File,,C:\\ignored.txt,SYNCHRONIZE\r\n";
         }
         other => panic!("expected Ready handles, got {other:?}"),
     }
+}
+
+#[test]
+fn tray_host_without_an_icon_never_adds_one_and_still_closes() {
+    let (tx, rx) = mpsc::channel();
+    let suffix = format!("noicon_{}", std::process::id());
+    let tray = TrayHost::start(&suffix, false, false, Vec::new(), tx).expect("TrayHost::start");
+    let diagnostics = tray.diagnostics();
+    let hwnd = diagnostics.hwnd_raw as HWND;
+    assert_ne!(diagnostics.taskbar_created_msg, 0);
+
+    // SendMessageW returns after the tray thread has handled the message.
+    unsafe { SendMessageW(hwnd, diagnostics.taskbar_created_msg, 0, 0) };
+    assert_eq!(diagnostics.add_count.load(Ordering::SeqCst), 0);
+
+    unsafe { SendMessageW(hwnd, WM_CLOSE, 0, 0) };
+    assert!(matches!(rx.try_recv(), Ok(TrayEvent::ExitRequested)));
+    // The tray thread owns the only sender, so the channel disconnects when the thread ends.
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    assert_eq!(unsafe { IsWindow(hwnd) }, 0);
+}
+
+/// The frame the runner sends, and the frame `protocol::encode_event` builds from a `Value` tree.
+fn frame_pair<T: Serialize>(msg_type: &'static str, data: &T) -> (&'static str, String, String) {
+    (
+        msg_type,
+        encode_event_frame(msg_type, data).expect("frame"),
+        encode_event(&EventEnvelope::new(msg_type, data)).expect("value tree frame"),
+    )
+}
+
+#[test]
+fn every_event_frame_carries_the_same_json_as_its_value_tree() {
+    let tools_dir = std::env::temp_dir().join(format!("syshub-frames-{}", std::process::id()));
+    fs::create_dir_all(&tools_dir).unwrap();
+    fs::write(tools_dir.join("pslist.exe"), b"MZ").unwrap();
+    let settings = HubSettings {
+        custom_tools_directory: tools_dir.to_string_lossy().into_owned(),
+        extra: [("laterKey".to_string(), json!({ "z": 1, "a": [null] }))].into(),
+        ..Default::default()
+    };
+    let snapshot = discover_in_env(
+        &settings,
+        false,
+        &DiscoveryEnvironment {
+            program_files: None,
+            program_files_x86: None,
+            local_app_data: None,
+            user_profile: None,
+            path_var: None,
+            fixed_root_dirs: Vec::new(),
+            probe_appmodel_store: false,
+        },
+    );
+    let _ = fs::remove_dir_all(&tools_dir);
+    assert_eq!(snapshot.tools.len(), 1);
+
+    let stats = parse_pslist_stats(&decode_bytes(&fixture_bytes("pslist.bin")));
+    let tree = parse_pslist_tree(&decode_bytes(&fixture_bytes("pslist_tree.bin")));
+    let mut state = ProcessMetricsState::new(16);
+    let first_sample = state.ingest(&stats, None, "12:00:00".to_string(), 350, 2000);
+    let processes = state.ingest(&stats, Some(tree), "12:00:02".to_string(), 350, 2000);
+    let mut non_finite = processes.clone();
+    non_finite.total_private_gb = f64::INFINITY;
+    non_finite.rows[0].cpu_percent = Some(f64::NAN);
+    non_finite.rows[0].cpu_seconds = f64::NEG_INFINITY;
+    let non_finite = frame_pair("monitor.processes", &non_finite);
+    let sent: Value = serde_json::from_str(&non_finite.1).unwrap();
+    for path in ["totalPrivateGb", "rows/0/cpuPercent", "rows/0/cpuSeconds"] {
+        assert_eq!(
+            sent.pointer(&format!("/data/{path}")),
+            Some(&Value::Null),
+            "{path}"
+        );
+    }
+
+    let connections = parse_tcpvcon_csv(&decode_bytes(&fixture_bytes("tcpvcon.bin")));
+    let endpoints = MonitorEndpointsEvent {
+        timestamp: "12:00:02".to_string(),
+        total_raw_rows: connections.total_raw_rows,
+        ipv4_raw_rows: connections.ipv4_raw_rows,
+        ipv6_raw_rows: connections.ipv6_raw_rows,
+        sample_duration_ms: 700,
+        interval_ms: 2000,
+        rows: connections.rows,
+    };
+    let text = "quote \" backslash \\ newline \r\n tab \t nul \0 ツール 🚀";
+
+    for (msg_type, frame, value_tree_frame) in [
+        frame_pair("monitor.processes", &first_sample),
+        frame_pair("monitor.processes", &processes),
+        non_finite,
+        frame_pair("monitor.endpoints", &endpoints),
+        frame_pair("monitor.hardware", &HardwareInfo::default()),
+        frame_pair(
+            "monitor.status",
+            &MonitorStatusEvent {
+                state: MonitorStatusState::EulaRequired,
+                section: Some(MonitorStatusSection::Processes),
+                tool: None,
+                message: text.to_string(),
+            },
+        ),
+        frame_pair(
+            "tool.launched",
+            &ToolLaunchedEvent {
+                tool_id: "pslist".to_string(),
+                display_name: "PsList".to_string(),
+                message: text.to_string(),
+            },
+        ),
+        frame_pair(
+            "run.output",
+            &RunOutputEvent {
+                run_id: "r1".to_string(),
+                seq: u64::MAX,
+                stream: "stdout".to_string(),
+                text: text.to_string(),
+            },
+        ),
+        frame_pair(
+            "run.exit",
+            &RunExitEvent {
+                run_id: "r1".to_string(),
+                exit_code: i32::MIN,
+                timed_out: false,
+                cancelled: true,
+                duration_ms: 12,
+            },
+        ),
+        frame_pair(
+            "acquire.output",
+            &AcquireOutputEvent {
+                seq: 1,
+                stream: "stderr".to_string(),
+                text: text.to_string(),
+            },
+        ),
+        frame_pair(
+            "acquire.exit",
+            &AcquireExitEvent {
+                exit_code: 0,
+                timed_out: false,
+                cancelled: false,
+                installed: true,
+                message: text.to_string(),
+            },
+        ),
+        frame_pair("ui.activate", &UiActivateEvent { target: None }),
+        frame_pair(
+            "app.quitting",
+            &AppQuittingEvent {
+                reason: "user".to_string(),
+            },
+        ),
+        (
+            "settings.changed",
+            encode_settings_changed(&settings).expect("frame"),
+            encode_event(&EventEnvelope::new("settings.changed", &settings))
+                .expect("value tree frame"),
+        ),
+        frame_pair("catalog.changed", &snapshot),
+    ] {
+        // The client's fast path compares these bytes.
+        let prefix = format!(r#"{{"type":"{msg_type}","data":"#);
+        assert!(frame.starts_with(&prefix), "{msg_type}: {frame:.80}");
+        assert_eq!(frame.find('\n'), Some(frame.len() - 1), "{msg_type}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&frame).unwrap(),
+            serde_json::from_str::<Value>(&value_tree_frame).unwrap(),
+            "{msg_type}"
+        );
+    }
+}
+
+#[test]
+fn each_event_type_has_this_exact_frame() {
+    let settings = HubSettings {
+        theme: "Dark".to_string(),
+        custom_tools_directory: r"D:\Tools".to_string(),
+        pinned_tool_ids: vec!["procexp".to_string()],
+        recent_tool_ids: vec!["pslist".to_string()],
+        ..Default::default()
+    };
+    let snapshot = DiscoverySnapshot {
+        install_info: SuiteInstallInfo {
+            is_found: true,
+            is_store_package: false,
+            is_winget_portable: true,
+            package_family_name: "family".to_string(),
+            package_full_name: "full".to_string(),
+            version: "2026.1".to_string(),
+            install_location: r"D:\Suite".to_string(),
+            tools_directory: r"D:\Suite\Tools".to_string(),
+            resources_directory: r"D:\Suite\Res".to_string(),
+            signature_status: "Valid".to_string(),
+            power_toys_installed: false,
+            windows_terminal_available: true,
+            is_running_elevated: false,
+            total_tools_count: 3,
+            gui_tools_count: 1,
+            cli_tools_count: 2,
+        },
+        categories: vec![CategoryMeta {
+            key: "process".to_string(),
+            display_name: "Process Utilities".to_string(),
+            short_name: "Process".to_string(),
+            description: "Processes".to_string(),
+            glyph: "P".to_string(),
+        }],
+        tools: vec![ToolInfo {
+            id: "pslist".to_string(),
+            display_name: "PsList".to_string(),
+            executable_name: "pslist.exe".to_string(),
+            full_executable_path: r"D:\Suite\Tools\pslist.exe".to_string(),
+            alias_name: "pslist64.exe".to_string(),
+            is_gui: false,
+            skip_eula: true,
+            uses_unpackaged_wrapper: false,
+            category: "process".to_string(),
+            short_description: "short".to_string(),
+            long_description: "long".to_string(),
+            how_to_use: "how".to_string(),
+            docs_url: "https://example.test/pslist".to_string(),
+            requires_admin_recommended: true,
+            icon_path: None,
+            fallback_glyph: "G".to_string(),
+            presets: vec![CommandPreset {
+                label: "Tree".to_string(),
+                arguments: "-t".to_string(),
+                description: "Show the tree".to_string(),
+            }],
+            file_size_bytes: 1234,
+            file_version: "1.42".to_string(),
+            is_installed: true,
+            is_pinned: false,
+            elevation: Elevation::Refused { reason: "why".to_string() },
+        }],
+        restart_as_administrator: Elevation::Allowed { path: Some(r"C:\Program Files\SysHub\SysHub.exe".to_string()) },
+    };
+    let hardware = HardwareInfo {
+        physical_memory_mb: Some(32_768),
+        physical_memory_gb: Some(32.0),
+        logical_cores: None,
+        processor_model: "CPU".to_string(),
+    };
+    let processes = MonitorProcessesEvent {
+        timestamp: "12:00:02".to_string(),
+        system_cpu_percent: Some(12.5),
+        total_private_gb: 3.1,
+        private_memory_percent: None,
+        physical_memory_gb: Some(32.0),
+        sample_duration_ms: 350,
+        interval_ms: 2000,
+        tree_refreshed: true,
+        top_private_consumers: vec![MemoryBarEntry {
+            label: "tool".to_string(),
+            value_mb: 5.0,
+        }],
+        rows: vec![ProcessMonitorRow {
+            pid: 500,
+            generation: 2,
+            parent_pid: Some(4),
+            depth: 1,
+            name: "tool".to_string(),
+            priority: 8,
+            threads: 3,
+            handles: 40,
+            private_kb: 5120,
+            working_set_kb: Some(6144),
+            cpu_percent: None,
+            cpu_seconds: 1.5,
+            cpu_time: "0:00:01.500".to_string(),
+            elapsed_seconds: 60.25,
+        }],
+    };
+    let endpoints = MonitorEndpointsEvent {
+        timestamp: "12:00:02".to_string(),
+        total_raw_rows: 5,
+        ipv4_raw_rows: 3,
+        ipv6_raw_rows: 2,
+        sample_duration_ms: 700,
+        interval_ms: 2000,
+        rows: vec![EndpointRow {
+            key: "TCP|tool|500|LISTENING|a:80|b:0".to_string(),
+            protocol: "TCP".to_string(),
+            process_name: "Tool".to_string(),
+            pid: 500,
+            state: "LISTENING".to_string(),
+            local_address: "a:80".to_string(),
+            remote_address: "b:0".to_string(),
+            count: 2,
+        }],
+    };
+    let status = MonitorStatusEvent {
+        state: MonitorStatusState::MissingTool,
+        section: Some(MonitorStatusSection::Connections),
+        tool: Some("tcpvcon".to_string()),
+        message: "Not installed".to_string(),
+    };
+    let ok_status = MonitorStatusEvent {
+        state: MonitorStatusState::Ok,
+        section: None,
+        tool: None,
+        message: "Running".to_string(),
+    };
+    let launched = ToolLaunchedEvent {
+        tool_id: "procexp".to_string(),
+        display_name: "Process Explorer".to_string(),
+        message: "Launched Process Explorer.".to_string(),
+    };
+    let run_output = RunOutputEvent {
+        run_id: "r1".to_string(),
+        seq: 1,
+        stream: "stdout".to_string(),
+        text: "line\n".to_string(),
+    };
+    let run_exit = RunExitEvent {
+        run_id: "r1".to_string(),
+        exit_code: -1,
+        timed_out: false,
+        cancelled: true,
+        duration_ms: 12,
+    };
+    let acquire_output = AcquireOutputEvent {
+        seq: 2,
+        stream: "stderr".to_string(),
+        text: "line\n".to_string(),
+    };
+    let acquire_exit = AcquireExitEvent {
+        exit_code: 0,
+        timed_out: false,
+        cancelled: false,
+        installed: true,
+        message: "Installed".to_string(),
+    };
+    let activate = UiActivateEvent {
+        target: Some("monitor".to_string()),
+    };
+    let quitting = AppQuittingEvent {
+        reason: "tray_exit".to_string(),
+    };
+
+    for (frame, expected) in [
+        (
+            encode_settings_changed(&settings),
+            concat!(
+                r#"{"type":"settings.changed","data":{"autoAcceptEula":true,"backdrop":"MicaAlt","#,
+                r#""customToolsDirectory":"D:\\Tools","defaultRunElevated":false,"#,
+                r#""minimizeToTray":false,"pinnedToolIds":["procexp"],"#,
+                r#""preferWindowsTerminal":true,"recentToolIds":["pslist"],"theme":"Dark"}}"#,
+            ),
+        ),
+        (
+            encode_event_frame("catalog.changed", &snapshot),
+            concat!(
+                r#"{"type":"catalog.changed","data":{"installInfo":{"isFound":true,"#,
+                r#""isStorePackage":false,"isWingetPortable":true,"packageFamilyName":"family","#,
+                r#""packageFullName":"full","version":"2026.1","installLocation":"D:\\Suite","#,
+                r#""toolsDirectory":"D:\\Suite\\Tools","resourcesDirectory":"D:\\Suite\\Res","#,
+                r#""signatureStatus":"Valid","powerToysInstalled":false,"#,
+                r#""windowsTerminalAvailable":true,"isRunningElevated":false,"totalToolsCount":3,"#,
+                r#""guiToolsCount":1,"cliToolsCount":2},"categories":[{"key":"process","#,
+                r#""displayName":"Process Utilities","shortName":"Process","#,
+                r#""description":"Processes","glyph":"P"}],"tools":[{"id":"pslist","#,
+                r#""displayName":"PsList","executableName":"pslist.exe","#,
+                r#""fullExecutablePath":"D:\\Suite\\Tools\\pslist.exe","#,
+                r#""aliasName":"pslist64.exe","isGui":false,"skipEula":true,"#,
+                r#""usesUnpackagedWrapper":false,"category":"process","#,
+                r#""shortDescription":"short","longDescription":"long","howToUse":"how","#,
+                r#""docsUrl":"https://example.test/pslist","requiresAdminRecommended":true,"#,
+                r#""iconPath":null,"fallbackGlyph":"G","presets":[{"label":"Tree","#,
+                r#""arguments":"-t","description":"Show the tree"}],"fileSizeBytes":1234,"#,
+                r#""fileVersion":"1.42","isInstalled":true,"isPinned":false,"#,
+                r#""elevation":{"state":"refused","reason":"why"}}],"#,
+                r#""restartAsAdministrator":{"state":"allowed","#,
+                r#""path":"C:\\Program Files\\SysHub\\SysHub.exe"}}}"#,
+            ),
+        ),
+        (
+            encode_event_frame("tool.launched", &launched),
+            concat!(
+                r#"{"type":"tool.launched","data":{"toolId":"procexp","#,
+                r#""displayName":"Process Explorer","message":"Launched Process Explorer."}}"#,
+            ),
+        ),
+        (
+            encode_event_frame("run.output", &run_output),
+            r#"{"type":"run.output","data":{"runId":"r1","seq":1,"stream":"stdout","text":"line\n"}}"#,
+        ),
+        (
+            encode_event_frame("run.exit", &run_exit),
+            concat!(
+                r#"{"type":"run.exit","data":{"runId":"r1","exitCode":-1,"timedOut":false,"#,
+                r#""cancelled":true,"durationMs":12}}"#,
+            ),
+        ),
+        (
+            encode_event_frame("acquire.output", &acquire_output),
+            r#"{"type":"acquire.output","data":{"seq":2,"stream":"stderr","text":"line\n"}}"#,
+        ),
+        (
+            encode_event_frame("acquire.exit", &acquire_exit),
+            concat!(
+                r#"{"type":"acquire.exit","data":{"exitCode":0,"timedOut":false,"#,
+                r#""cancelled":false,"installed":true,"message":"Installed"}}"#,
+            ),
+        ),
+        (
+            encode_event_frame("monitor.hardware", &hardware),
+            concat!(
+                r#"{"type":"monitor.hardware","data":{"physicalMemoryMb":32768,"#,
+                r#""physicalMemoryGb":32.0,"logicalCores":null,"processorModel":"CPU"}}"#,
+            ),
+        ),
+        (
+            encode_event_frame("monitor.processes", &processes),
+            concat!(
+                r#"{"type":"monitor.processes","data":{"timestamp":"12:00:02","#,
+                r#""systemCpuPercent":12.5,"totalPrivateGb":3.1,"privateMemoryPercent":null,"#,
+                r#""physicalMemoryGb":32.0,"sampleDurationMs":350,"intervalMs":2000,"#,
+                r#""treeRefreshed":true,"topPrivateConsumers":[{"label":"tool","valueMb":5.0}],"#,
+                r#""rows":[{"pid":500,"gen":2,"parentPid":4,"depth":1,"name":"tool","#,
+                r#""priority":8,"threads":3,"handles":40,"privateKb":5120,"workingSetKb":6144,"#,
+                r#""cpuPercent":null,"cpuSeconds":1.5,"cpuTime":"0:00:01.500","#,
+                r#""elapsedSeconds":60.25}]}}"#,
+            ),
+        ),
+        (
+            encode_event_frame("monitor.endpoints", &endpoints),
+            concat!(
+                r#"{"type":"monitor.endpoints","data":{"timestamp":"12:00:02","totalRawRows":5,"#,
+                r#""ipv4RawRows":3,"ipv6RawRows":2,"sampleDurationMs":700,"intervalMs":2000,"#,
+                r#""rows":[{"key":"TCP|tool|500|LISTENING|a:80|b:0","protocol":"TCP","#,
+                r#""processName":"Tool","pid":500,"state":"LISTENING","localAddress":"a:80","#,
+                r#""remoteAddress":"b:0","count":2}]}}"#,
+            ),
+        ),
+        (
+            encode_event_frame("monitor.status", &status),
+            concat!(
+                r#"{"type":"monitor.status","data":{"state":"missing_tool","#,
+                r#""section":"connections","tool":"tcpvcon","message":"Not installed"}}"#,
+            ),
+        ),
+        (
+            encode_event_frame("monitor.status", &ok_status),
+            r#"{"type":"monitor.status","data":{"state":"ok","message":"Running"}}"#,
+        ),
+        (
+            encode_event_frame("ui.activate", &activate),
+            r#"{"type":"ui.activate","data":{"target":"monitor"}}"#,
+        ),
+        (
+            encode_event_frame("ui.activate", &UiActivateEvent { target: None }),
+            r#"{"type":"ui.activate","data":{}}"#,
+        ),
+        (
+            encode_event_frame("app.quitting", &quitting),
+            r#"{"type":"app.quitting","data":{"reason":"tray_exit"}}"#,
+        ),
+    ] {
+        assert_eq!(frame.unwrap(), format!("{expected}\n"));
+    }
+}
+
+#[test]
+fn settings_changed_puts_real_keys_after_their_upper_case_variants() {
+    let settings: HubSettings = serde_json::from_str(
+        r#"{"autoAcceptEULA":false,"THEME":"Dark","MINIMIZETOTRAY":true,"pinnedToolIds":["procexp"]}"#,
+    )
+    .unwrap();
+
+    assert_eq!(
+        encode_settings_changed(&settings).unwrap(),
+        concat!(
+            r#"{"type":"settings.changed","data":{"MINIMIZETOTRAY":true,"THEME":"Dark","#,
+            r#""autoAcceptEULA":false,"autoAcceptEula":true,"backdrop":"MicaAlt","#,
+            r#""customToolsDirectory":"","defaultRunElevated":false,"minimizeToTray":false,"#,
+            r#""pinnedToolIds":["procexp"],"preferWindowsTerminal":true,"recentToolIds":[],"#,
+            r#""theme":"Default"}}"#,
+            "\n"
+        )
+    );
+}
+
+#[test]
+fn event_frames_may_fill_the_outbound_cap_but_not_pass_it() {
+    let frame = |text_bytes: usize| {
+        let output = RunOutputEvent {
+            run_id: "r1".to_string(),
+            seq: 1,
+            stream: "stdout".to_string(),
+            text: "x".repeat(text_bytes),
+        };
+        encode_event_frame("run.output", &output)
+    };
+    let room = MAX_OUTBOUND_FRAME_BYTES - frame(0).unwrap().len();
+
+    assert_eq!(frame(room).unwrap().len(), 4_194_304);
+    assert_eq!(
+        frame(room + 1).unwrap_err(),
+        "Event 'run.output' exceeds max outbound frame cap (4194305 > 4194304)"
+    );
+}
+
+#[test]
+fn select_tree_descendants_excludes_child_older_than_reused_parent_pid() {
+    let snapshot = vec![
+        SnapshotProcess { pid: 100, parent_pid: 1, creation_time: Some(1000) },
+        SnapshotProcess { pid: 200, parent_pid: 100, creation_time: Some(1200) },
+        SnapshotProcess { pid: 201, parent_pid: 200, creation_time: Some(1400) },
+        SnapshotProcess { pid: 300, parent_pid: 100, creation_time: Some(900) },
+        SnapshotProcess { pid: 301, parent_pid: 300, creation_time: Some(950) },
+        SnapshotProcess { pid: 302, parent_pid: 300, creation_time: Some(1500) },
+        SnapshotProcess { pid: 400, parent_pid: 100, creation_time: Some(1000) },
+    ];
+
+    let sel = select_tree_descendants(100, 1000, &snapshot);
+    assert_eq!(sel.descendants, vec![200, 201]);
+    assert!(sel.unverified.is_empty());
+}
+
+#[test]
+fn select_tree_descendants_handles_out_of_order_cycles_and_unverified_children() {
+    let snapshot = vec![
+        SnapshotProcess { pid: 201, parent_pid: 200, creation_time: Some(1400) },
+        SnapshotProcess { pid: 200, parent_pid: 100, creation_time: Some(1200) },
+        SnapshotProcess { pid: 100, parent_pid: 201, creation_time: Some(1000) },
+        SnapshotProcess { pid: 4, parent_pid: 100, creation_time: None },
+        SnapshotProcess { pid: 500, parent_pid: 200, creation_time: None },
+    ];
+
+    let sel = select_tree_descendants(100, 1000, &snapshot);
+    assert_eq!(sel.descendants, vec![200, 201]);
+    assert_eq!(sel.unverified, vec![500]);
+}
+
+#[test]
+fn tray_error_notification_uses_nosound_flag_and_ignores_hidden_tray() {
+    use windows_sys::Win32::UI::Shell::{NIF_INFO, NIIF_ERROR, NIIF_NOSOUND};
+
+    let long_title = "T".repeat(100);
+    let long_msg = "M".repeat(300);
+    let nid = build_info_notify_icon_data(std::ptr::null_mut(), &long_title, &long_msg);
+    assert_eq!(nid.uFlags, NIF_INFO);
+    assert_eq!(nid.dwInfoFlags, NIIF_ERROR | NIIF_NOSOUND);
+    assert_eq!(nid.szInfoTitle[63], 0);
+    assert_eq!(nid.szInfo[255], 0);
+
+    let (tx, _rx) = mpsc::channel();
+    let mut tray = TrayHost::start(&format!("silent-{}", std::process::id()), false, false, Vec::new(), tx)
+        .expect("TrayHost::start");
+    tray.notify_error("Title", "Message");
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(tray.diagnostics().notify_count.load(Ordering::SeqCst), 0);
+    tray.shutdown();
+}
+
+#[test]
+fn settings_reload_picks_up_manual_edit_and_keeps_corrupt_failsafe() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = std::env::temp_dir().join(format!("syshub-reload-failsafe-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let settings_path = root.join("settings.json");
+    fs::write(&settings_path, r#"{"theme":"Dark","autoAcceptEula":true}"#).unwrap();
+    let mut store = SettingsStore::open_at(settings_path.clone(), None);
+    assert!(store.current().auto_accept_eula);
+
+    fs::write(&settings_path, r#"{"theme":"Dark","autoAcceptEula":false}"#).unwrap();
+    let reloaded = store.reload().unwrap();
+    assert!(!reloaded.auto_accept_eula);
+
+    fs::write(&settings_path, r#"{"theme":"Dark","autoAcceptEula":true}"#).unwrap();
+    assert!(store.reload().unwrap().auto_accept_eula);
+
+    fs::write(&settings_path, b"{\"theme\":\"Dark\",\"autoAcceptEula\":").unwrap();
+    let recovered = store.reload().unwrap();
+    assert!(!recovered.auto_accept_eula);
+    assert_eq!(recovered.theme, "Dark");
+    assert!(settings_path.with_extension("json.bad").exists());
+
+    fs::write(&settings_path, r#"{"theme":"Dark","autoAcceptEula":true}"#).unwrap();
+    assert!(store.reload().unwrap().auto_accept_eula);
+
+    let _locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&settings_path)
+        .unwrap();
+    let failsafe = store.reload().unwrap();
+    assert!(!failsafe.auto_accept_eula);
+    drop(_locked);
+    assert!(
+        fs::read_to_string(&settings_path)
+            .unwrap()
+            .contains("\"autoAcceptEula\":true")
+    );
+
+    let _ = fs::remove_dir_all(&root);
 }

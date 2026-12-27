@@ -1,4 +1,4 @@
-export const title = "PipeServer Accept Loop (Fixed 6d9a1a6 - PipeAcceptState Create Before Drop)";
+export const title = "PipeServer Accept Loop (Fixed - PipeAcceptState Create Before Drop)";
 
 export const colors = {
   listening: "teal",

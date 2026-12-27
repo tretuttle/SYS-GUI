@@ -1,0 +1,2 @@
+# Three of these are plain LF text, which `core.autocrlf=true` would rewrite on checkout.
+*.bin binary

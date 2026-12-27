@@ -1,16 +1,16 @@
 ----------------------- MODULE LiveMonitorSyncBuggy -----------------------
 (*
-  Formal model of LiveMonitor subscription, pause & reconnect sync prior to Wave 6c.
-  Demonstrates THREE concrete bugs caught by TLC and Opus 5.6 audit:
-  1. Pre-send cache poisoning (7d151d0): SetMonitorAsync caches target mode BEFORE
+  Formal model of LiveMonitor subscription, pause, and reconnect sync prior to the fixes.
+  Demonstrates three pre-fix bugs:
+  1. Pre-send cache poisoning: SetMonitorAsync caches target mode BEFORE
      RPC succeeds -> failed toggle rolls back UI while reconnect replays stale cache
      (breaks RunnerAndUiPauseAgreeAfterReconnect).
-  2. M2 Detach during Reconciling (8a90cb0): user detaches while TryReconnectAsync
+  2. Detach during Reconciling: user detaches while TryReconnectAsync
      already snapshotted monitor.set for replay, and ReconcileSubscriptionAfterReconnect
      returns early on _attachCount == 0 without sending stop
      (breaks DetachedImpliesRunnerStopped in 4 steps).
-  3. M3 Double consecutive failed toggles (8a90cb0): rolling back to local `prev`
-     instead of `_lastConfirmed` restores the FIRST UNCONFIRMED intermediate click
+  3. Double consecutive failed toggles: rolling back to local `prev`
+     instead of `_lastConfirmed` restores the first unconfirmed intermediate click
      (breaks RollbackRestoresConfirmedState in 4 steps).
 *)
 EXTENDS Naturals
@@ -78,7 +78,7 @@ DetachConnected ==
     /\ runnerActive' = FALSE
     /\ UNCHANGED <<pipe, uiMode, prevUiMode, inFlightToggles, cachedMode, runnerMode, reconnected>>
 
-(* M2 BUG: Detach while TryReconnectAsync is already Replaying its snapshotted monitor.set!
+(* Bug: Detach while TryReconnectAsync is already Replaying its snapshotted monitor.set.
    ReconcileSubscriptionAfterReconnect returns early on _attachCount == 0 without sending stop. *)
 DetachDuringReplay ==
     /\ uiAttached
@@ -100,8 +100,8 @@ UserFirstToggle ==
     /\ inFlightToggles' = 1
     /\ UNCHANGED <<pipe, uiAttached, runnerActive, runnerMode, reconnected>>
 
-(* M3: Second rapid click BEFORE first toggle settles: ProcPause -> ConnRun,
-   saving local prev = ProcPause (an UNCONFIRMED intermediate value!) *)
+(* Second rapid click BEFORE first toggle settles: ProcPause -> ConnRun,
+   saving local prev = ProcPause (an unconfirmed intermediate value) *)
 UserSecondRapidToggle ==
     /\ uiAttached
     /\ inFlightToggles = 1
@@ -130,8 +130,8 @@ ToggleRpcSucceeds ==
     /\ UNCHANGED <<pipe, uiAttached, uiMode, prevUiMode,
                    cachedSubscribed, cachedMode, reconnected>>
 
-(* BUG (7d151d0 + M3): latest toggle fails and rolls back to local prevUiMode (NOT _lastConfirmed),
-   AND leaves RunnerClient's pre-send cachedMode poisoned! *)
+(* Bug: latest toggle fails and rolls back to local prevUiMode (NOT _lastConfirmed),
+   and leaves RunnerClient's pre-send cachedMode poisoned *)
 ToggleRpcFailsRollsBackToPrev ==
     /\ inFlightToggles = 1
     /\ uiMode' = prevUiMode
@@ -176,16 +176,16 @@ Next ==
 
 (* === Safety Invariants === *)
 
-(* Bug 1 (7d151d0): After reconnect settles, Runner mode/pause must match UI *)
+(* Bug 1: After reconnect settles, Runner mode/pause must match UI *)
 RunnerAndUiPauseAgreeAfterReconnect ==
     (reconnected /\ pipe = "Connected" /\ uiAttached /\ inFlightToggles = 0)
         => (runnerActive /\ runnerMode = uiMode)
 
-(* Bug 2 (M2): A detached page must NEVER leave Runner polling on a connected pipe *)
+(* Bug 2: A detached page must NEVER leave Runner polling on a connected pipe *)
 DetachedImpliesRunnerStopped ==
     (~uiAttached /\ pipe = "Connected" /\ inFlightToggles = 0) => ~runnerActive
 
-(* Bug 3 (M3): After failed toggles roll back on a connected pipe, UI must match Runner *)
+(* Bug 3: After failed toggles roll back on a connected pipe, UI must match Runner *)
 RollbackRestoresConfirmedState ==
     (pipe = "Connected" /\ uiAttached /\ inFlightToggles = 0 /\ ~reconnected)
         => (runnerActive /\ uiMode = runnerMode)

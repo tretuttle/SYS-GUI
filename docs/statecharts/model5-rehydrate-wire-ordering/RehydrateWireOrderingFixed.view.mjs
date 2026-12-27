@@ -1,4 +1,4 @@
-export const title = "RehydrateWireOrdering (Fixed Wave 6c - Pre-Connect Subscribe, FIFO Hello, Epoch Guard)";
+export const title = "RehydrateWireOrdering (Fixed - Pre-Connect Subscribe, FIFO Hello, Epoch Guard, Acquire Flow)";
 
 export const colors = {
   connect: "blue",
@@ -28,6 +28,15 @@ export const state = (v) => {
   if (v.uiHelloAppliedEpoch !== v.activeEpoch) {
     return "Hello queued on FIFO before post-hello events";
   }
+  if (v.acquireCancelPhase === "WaitingGrace") {
+    return "Streaming (awaiting late acquire.exit)";
+  }
+  if (v.acquireState === "Cancelling") {
+    return "Streaming (cancelling install)";
+  }
+  if (v.acquireState === "Running") {
+    return "Streaming (install active)";
+  }
   return qLen > 0 || v.acquireExitOnWire || v.settingsEventOnWire
     ? "Hello applied, draining wire events"
     : "Streaming (caught up)";
@@ -45,7 +54,27 @@ export const step = (action, from, to) => {
     case "RunnerSendsHello":
       return "runner serializes hello snapshot";
     case "ReadLoopEnqueuesHelloInOrder":
-      return "ProcessInboundLine enqueues hello on FIFO first";
+      return "TryProcessInboundLine enqueues hello on FIFO first";
+    case "UiStartAcquire":
+      return "start acquire";
+    case "RunnerAcceptsAcquireStart":
+      return "runner starts acquire";
+    case "StartAcquireReplyOk":
+      return "acquire.start ok";
+    case "StartAcquireFailsOrLateReply":
+      return "acquire.start failed or ignored on newer epoch";
+    case "UiStartCancelAcquire":
+      return "cancel acquire";
+    case "RunnerHandlesCancelActive":
+      return "runner cancels active acquire";
+    case "RunnerHandlesCancelNothingToCancel":
+      return "nothing to cancel (wait grace)";
+    case "CancelAcquireFails":
+      return "acquire.cancel failed (revert if active)";
+    case "CancelGraceExpires":
+      return "cancel grace expires";
+    case "UiDismissAcquireLog":
+      return "dismiss acquire log";
     case "RunnerFinishesAcquire":
       return "runner sends acquire.exit";
     case "RunnerUpdatesSettings":

@@ -3,474 +3,335 @@
     x:Class="SysinternalsHub.Views.HomePage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CommunityToolkit.WinUI.Controls"
     xmlns:models="using:SysinternalsHub.Models"
     xmlns:views="using:SysinternalsHub.Views"
     NavigationCacheMode="Disabled">
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Padding="32,16,32,24" Spacing="16" MaxWidth="1160" HorizontalAlignment="Stretch">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" AutomationProperties.LandmarkType="Main">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <!-- The cap sits on the column because MaxWidth on a stretched panel centers it, and the left edge then moves with the window width. -->
+                <ColumnDefinition Width="*" MaxWidth="{StaticResource HubPageMaxWidth}" />
+            </Grid.ColumnDefinitions>
 
-            <TextBlock
-                Text="Home"
-                Style="{StaticResource TitleLargeTextBlockStyle}"
-                FontWeight="SemiBold" />
+            <StackPanel
+                Padding="{StaticResource HubPagePadding}"
+                Spacing="{StaticResource HubSectionSpacing}">
 
-            <Grid
-                x:Name="HeroStripGrid"
-                ColumnSpacing="14"
-                RowSpacing="0"
-                SizeChanged="HeroStripGrid_SizeChanged">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="HeroCol0" Width="1.2*" />
-                    <ColumnDefinition x:Name="HeroCol1" Width="1*" />
-                    <ColumnDefinition x:Name="HeroCol2" Width="1*" />
-                </Grid.ColumnDefinitions>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
+                <controls:WrapPanel
+                    HorizontalSpacing="{StaticResource HubCardSpacing}"
+                    VerticalSpacing="{StaticResource HubItemSpacing}">
+                    <TextBlock
+                        Text="Home"
+                        Style="{StaticResource HubPageTitleTextBlockStyle}"
+                        VerticalAlignment="Center" />
 
-                <Button
-                    x:Name="WelcomeHeroCard"
-                    Grid.Column="0"
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Stretch"
-                    HorizontalContentAlignment="Stretch"
-                    VerticalContentAlignment="Stretch"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    Padding="14,12"
-                    AutomationProperties.Name="Welcome to Sysinternals tour"
-                    PointerEntered="WelcomeHeroCard_PointerEntered"
-                    Click="WelcomeHeroCard_Click">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="52" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <Grid Width="48" Height="48" VerticalAlignment="Center">
-                            <AnimatedVisualPlayer
-                                x:Name="HeroLottiePlayer"
-                                Width="48"
-                                Height="48"
-                                AutoPlay="False" />
+                    <ContentControl x:Name="InstallStatusPill" Style="{StaticResource HubNeutralBadgeStyle}">
+                        <Grid ColumnSpacing="{StaticResource HubItemSpacing}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon x:Name="InstallStatusIcon" FontSize="{StaticResource HubIconSize}" />
+                            <TextBlock
+                                x:Name="InstallStatusText"
+                                Grid.Column="1"
+                                TextWrapping="Wrap"
+                                AutomationProperties.LiveSetting="Polite" />
                         </Grid>
+                    </ContentControl>
 
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2" Margin="10,0,8,0">
+                    <Button
+                        x:Name="OpenToolsFolderButton"
+                        Style="{StaticResource SubtleButtonStyle}"
+                        VerticalAlignment="Center"
+                        AutomationProperties.Name="Open tools folder"
+                        Click="OpenToolsFolder_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource HubItemSpacing}">
+                            <FontIcon Glyph="&#xE8B7;" FontSize="{StaticResource HubIconSize}" />
+                            <TextBlock Text="Open tools folder" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button
+                        x:Name="WelcomeButton"
+                        Style="{StaticResource SubtleButtonStyle}"
+                        VerticalAlignment="Center"
+                        AutomationProperties.Name="Open Welcome page"
+                        Click="OpenWelcome_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource HubItemSpacing}">
+                            <FontIcon Glyph="&#xEA80;" FontSize="{StaticResource HubIconSize}" />
+                            <TextBlock Text="Open Welcome page" />
+                        </StackPanel>
+                    </Button>
+                </controls:WrapPanel>
+
+                <InfoBar
+                    x:Name="WelcomeBanner"
+                    IsOpen="True"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    CornerRadius="{ThemeResource OverlayCornerRadius}"
+                    Title="New to Sysinternals?"
+                    Message="See what SysHub does and where to start."
+                    CloseButtonClick="WelcomeBanner_CloseButtonClick">
+                    <InfoBar.IconSource>
+                        <FontIconSource Glyph="&#xEA80;" />
+                    </InfoBar.IconSource>
+                    <InfoBar.ActionButton>
+                        <Button Content="Open Welcome page" Click="OpenWelcome_Click" />
+                    </InfoBar.ActionButton>
+                </InfoBar>
+
+                <Border x:Name="MissingSuiteCard" Style="{StaticResource HubCardStyle}">
+                    <StackPanel Spacing="{StaticResource HubCardSpacing}">
+                        <TextBlock x:Name="MissingSuiteTitle" Style="{StaticResource HubSectionTitleTextBlockStyle}" />
+                        <StackPanel
+                            MaxWidth="640"
+                            HorizontalAlignment="Left"
+                            Spacing="{StaticResource HubItemSpacing}">
                             <TextBlock
-                                Text="Welcome to Sysinternals"
-                                FontSize="14.5"
-                                FontWeight="SemiBold"
-                                TextTrimming="CharacterEllipsis"
-                                MaxLines="1" />
+                                x:Name="MissingSuiteFolder"
+                                Style="{StaticResource CaptionTextBlockStyle}"
+                                FontFamily="Cascadia Mono, Consolas" />
                             <TextBlock
-                                x:Name="WelcomeSubtitleText"
-                                Text="Explore Microsoft Sysinternals"
-                                FontSize="12"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                TextTrimming="CharacterEllipsis"
-                                MaxLines="1" />
+                                x:Name="MissingSuiteDescription"
+                                Style="{StaticResource BodyTextBlockStyle}"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
 
-                        <FontIcon
-                            Grid.Column="2"
-                            Glyph="&#xE76C;"
-                            FontSize="12"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            VerticalAlignment="Center" />
-                    </Grid>
-                </Button>
+                        <controls:WrapPanel
+                            HorizontalSpacing="{StaticResource HubItemSpacing}"
+                            VerticalSpacing="{StaticResource HubItemSpacing}">
+                            <Button
+                                x:Name="OpenSettingsButton"
+                                Style="{StaticResource AccentButtonStyle}"
+                                Content="Open Settings"
+                                Click="OpenSettings_Click" />
+                            <Button
+                                x:Name="InstallStoreButton"
+                                Style="{StaticResource AccentButtonStyle}"
+                                Content="Install from Microsoft Store"
+                                Click="InstallStoreWinGet_Click" />
+                            <Button x:Name="CancelInstallButton" Content="Cancel" Click="CancelInstall_Click" />
+                            <Button x:Name="UseFolderButton" Content="Use a folder on this PC" Click="OpenSettings_Click" />
+                            <DropDownButton x:Name="OtherInstallOptionsButton" Content="Other options">
+                                <DropDownButton.Flyout>
+                                    <MenuFlyout>
+                                        <MenuFlyoutItem
+                                            x:Name="InstallPortableItem"
+                                            Text="Install the portable version with WinGet"
+                                            Click="InstallPortableWinGet_Click" />
+                                        <MenuFlyoutItem Text="Open the Microsoft Store page" Click="OpenMicrosoftStore_Click" />
+                                    </MenuFlyout>
+                                </DropDownButton.Flyout>
+                            </DropDownButton>
+                            <Button x:Name="RescanButton" AllowFocusWhenDisabled="True" Style="{StaticResource SubtleButtonStyle}" Content="Rescan" Click="RescanAfterInstall_Click" />
+                        </controls:WrapPanel>
 
-                <Button
-                    x:Name="StatsHeroCard"
-                    Grid.Column="1"
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Stretch"
-                    HorizontalContentAlignment="Stretch"
-                    VerticalContentAlignment="Stretch"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    Padding="14,12"
-                    AutomationProperties.Name="Browse all Sysinternals utilities"
-                    Click="StatsHeroCard_Click">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="42" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
+                        <TextBlock
+                            x:Name="InstallingText"
+                            Text="Installing the Sysinternals Suite"
+                            Style="{StaticResource BodyTextBlockStyle}"
+                            Visibility="Collapsed" />
+
+                        <ProgressBar
+                            x:Name="InstallProgress"
+                            Visibility="Collapsed"
+                            AutomationProperties.Name="Install progress" />
 
                         <Border
-                            Width="36"
-                            Height="36"
-                            CornerRadius="8"
-                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                            HorizontalAlignment="Left"
-                            VerticalAlignment="Center">
-                            <FontIcon Glyph="&#xE71D;" FontSize="17" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            x:Name="InstallLogBorder"
+                            Visibility="Collapsed"
+                            Background="{ThemeResource LayerOnMicaBaseAltFillColorSecondaryBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="{ThemeResource ControlCornerRadius}"
+                            Padding="{StaticResource HubCardPadding}">
+                            <ScrollViewer
+                                x:Name="InstallLogScrollViewer"
+                                MaxHeight="120"
+                                VerticalScrollBarVisibility="Auto"
+                                IsTabStop="True"
+                                AutomationProperties.Name="Install log">
+                                <TextBlock
+                                    x:Name="InstallLogText"
+                                    Style="{StaticResource CaptionTextBlockStyle}"
+                                    FontFamily="Cascadia Mono, Consolas"
+                                    IsTextSelectionEnabled="True" />
+                            </ScrollViewer>
                         </Border>
-
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2" Margin="8,0,8,0">
-                            <TextBlock
-                                x:Name="StatsTitleText"
-                                Text="0 utilities ready"
-                                FontSize="14.5"
-                                FontWeight="SemiBold"
-                                TextTrimming="CharacterEllipsis"
-                                MaxLines="1" />
-                            <TextBlock
-                                x:Name="StatsSubtitleText"
-                                Text="0 GUI apps • 0 CLI tools"
-                                FontSize="12"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                TextTrimming="CharacterEllipsis"
-                                MaxLines="1" />
-                        </StackPanel>
-
-                        <FontIcon
-                            Grid.Column="2"
-                            Glyph="&#xE76C;"
-                            FontSize="12"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            VerticalAlignment="Center" />
-                    </Grid>
-                </Button>
-
-                <Border
-                    x:Name="StatusHeroCard"
-                    Grid.Column="2"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    Padding="4">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <Button
-                            Grid.Column="0"
-                            Style="{StaticResource SubtleButtonStyle}"
-                            HorizontalAlignment="Stretch"
-                            VerticalAlignment="Stretch"
-                            HorizontalContentAlignment="Stretch"
-                            VerticalContentAlignment="Center"
-                            Padding="10,8"
-                            AutomationProperties.Name="Sysinternals suite package status and settings"
-                            Click="StatusHeroCard_Click">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="42" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-
-                                <Border
-                                    Width="36"
-                                    Height="36"
-                                    CornerRadius="8"
-                                    Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                    HorizontalAlignment="Left"
-                                    VerticalAlignment="Center">
-                                    <Grid>
-                                        <FontIcon
-                                            x:Name="PackageStatusFoundIcon"
-                                            Glyph="&#xE930;"
-                                            FontSize="17"
-                                            Foreground="{ThemeResource SystemFillColorSuccessBrush}" />
-                                        <FontIcon
-                                            x:Name="PackageStatusMissingIcon"
-                                            Glyph="&#xE7BA;"
-                                            FontSize="17"
-                                            Foreground="{ThemeResource SystemFillColorCautionBrush}"
-                                            Visibility="Collapsed" />
-                                    </Grid>
-                                </Border>
-
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2" Margin="8,0,4,0">
-                                    <TextBlock
-                                        x:Name="PackageStatusTitle"
-                                        Text="Checking package..."
-                                        FontSize="14.5"
-                                        FontWeight="SemiBold"
-                                        TextTrimming="CharacterEllipsis"
-                                        MaxLines="1" />
-                                    <TextBlock
-                                        x:Name="PackageStatusSubtitle"
-                                        Text=""
-                                        FontSize="12"
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                        TextTrimming="CharacterEllipsis"
-                                        MaxLines="1" />
-                                </StackPanel>
-                            </Grid>
-                        </Button>
-
-                        <Button
-                            x:Name="OpenToolsFolderHeroBtn"
-                            Grid.Column="1"
-                            Style="{StaticResource SubtleButtonStyle}"
-                            ToolTipService.ToolTip="Open Sysinternals Tools folder"
-                            AutomationProperties.Name="Open Sysinternals Tools folder"
-                            Click="OpenToolsFolder_Click"
-                            Padding="8"
-                            Margin="0,0,6,0"
-                            VerticalAlignment="Center">
-                            <FontIcon Glyph="&#xE8B7;" FontSize="14" />
-                        </Button>
-                    </Grid>
-                </Border>
-            </Grid>
-
-            <Border
-                x:Name="MissingPackageBanner"
-                Visibility="Collapsed"
-                Style="{StaticResource HubCardStyle}"
-                Padding="18">
-                <StackPanel Spacing="10">
-                    <StackPanel Orientation="Horizontal" Spacing="10">
-                        <FontIcon Glyph="&#xE896;" FontSize="18" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
-                        <TextBlock x:Name="MissingBannerTitle" Text="Install official Microsoft Sysinternals Suite" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
                     </StackPanel>
-                    <TextBlock
-                        x:Name="MissingBannerDescription"
-                        Text="SysHub does not bundle Microsoft binaries. Install the official Sysinternals Suite from Microsoft Store or WinGet below and SysHub will detect all installed tools automatically."
-                        FontSize="13"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        TextWrapping="Wrap" />
-                    <WrapPanel ItemSpacing="8" LineSpacing="8">
-                        <Button
-                            x:Name="InstallStoreWinGetBtn"
-                            Style="{StaticResource AccentButtonStyle}"
-                            AutomationProperties.Name="Install from Microsoft Store (WinGet)"
-                            Click="InstallStoreWinGet_Click">
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <FontIcon Glyph="&#xE719;" FontSize="13" />
-                                <TextBlock Text="Install from Microsoft Store (WinGet)" />
-                            </StackPanel>
-                        </Button>
-                        <Button x:Name="InstallPortableWinGetBtn" Click="InstallPortableWinGet_Click">
-                            <TextBlock Text="Install via WinGet (Portable)" />
-                        </Button>
-                        <Button x:Name="CancelInstallBtn" Visibility="Collapsed" Click="CancelInstall_Click">
-                            <TextBlock Text="Cancel" />
-                        </Button>
-                        <Button Click="OpenMicrosoftStore_Click">
-                            <TextBlock Text="Open Microsoft Store Page" />
-                        </Button>
-                        <Button Click="RescanAfterInstall_Click">
-                            <TextBlock Text="Rescan" />
-                        </Button>
-                    </WrapPanel>
-                    <Border
-                        x:Name="InstallLogBorder"
-                        Visibility="Collapsed"
-                        Background="{ThemeResource LayerOnMicaBaseAltFillColorSecondaryBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        BorderThickness="1"
-                        CornerRadius="6"
-                        Padding="10">
-                        <ScrollViewer x:Name="InstallLogScrollViewer" MaxHeight="120" VerticalScrollBarVisibility="Auto">
-                            <TextBlock
-                                x:Name="InstallLogText"
-                                FontFamily="Cascadia Mono, Consolas"
-                                FontSize="11.5"
-                                Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                                TextWrapping="Wrap" />
-                        </ScrollViewer>
-                    </Border>
-                </StackPanel>
-            </Border>
+                </Border>
 
-            <StackPanel x:Name="DashboardGrid" Spacing="16">
+                <StackPanel x:Name="DashboardPanel" Spacing="{StaticResource HubSectionSpacing}">
 
-                <Border Style="{StaticResource HubCardStyle}" Padding="16,14">
-                    <StackPanel Spacing="12">
+                    <StackPanel Spacing="{StaticResource HubCardSpacing}">
                         <Grid>
-                            <TextBlock Text="Quick access" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock
+                                Text="Quick access"
+                                Style="{StaticResource HubSectionTitleTextBlockStyle}"
+                                VerticalAlignment="Center" />
                             <HyperlinkButton
-                                Content="All tools"
+                                x:Name="AllToolsLink"
+                                Margin="0,0,-12,0"
                                 HorizontalAlignment="Right"
-                                Padding="6,2"
-                                FontSize="12"
                                 Click="BrowseAll_Click" />
                         </Grid>
 
                         <ItemsRepeater x:Name="QuickAccessRepeater">
                             <ItemsRepeater.Layout>
-                                <UniformGridLayout
-                                    MinItemWidth="160"
-                                    MinItemHeight="84"
-                                    MaximumRowsOrColumns="4"
-                                    MinRowSpacing="10"
-                                    MinColumnSpacing="10"
-                                    ItemsStretch="Fill" />
+                                <views:CardGridLayout MinColumnWidth="220" Spacing="{StaticResource HubCardSpacing}" />
                             </ItemsRepeater.Layout>
                             <ItemsRepeater.ItemTemplate>
                                 <DataTemplate x:DataType="models:ToolInfo">
                                     <Button
-                                        HorizontalAlignment="Stretch"
-                                        VerticalAlignment="Stretch"
-                                        HorizontalContentAlignment="Stretch"
-                                        VerticalContentAlignment="Stretch"
-                                        Padding="10,12"
-                                        CornerRadius="8"
-                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                        BorderThickness="1"
+                                        Style="{StaticResource HubCardButtonStyle}"
                                         Tag="{x:Bind}"
-                                        AutomationProperties.Name="{x:Bind DisplayName}"
-                                        Loaded="QuickTile_Loaded"
-                                        Click="QuickTile_Click"
-                                        ToolTipService.ToolTip="{x:Bind ShortDescription}">
+                                        AutomationProperties.Name="{x:Bind DisplayName, Mode=OneWay}"
+                                        AutomationProperties.HelpText="{x:Bind MetadataLine, Mode=OneWay}"
+                                        AutomationProperties.FullDescription="{x:Bind ShortDescription, Mode=OneWay}"
+                                        ToolTipService.ToolTip="{x:Bind ShortDescription, Mode=OneWay}"
+                                        Click="OpenTool_Click">
                                         <Button.ContextFlyout>
                                             <MenuFlyout>
-                                                <MenuFlyoutItem Text="Launch" Tag="{x:Bind}" Click="ContextLaunch_Click">
-                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE768;" /></MenuFlyoutItem.Icon>
+                                                <MenuFlyoutItem Text="{x:Bind PrimaryActionLabel, Mode=OneWay}" Tag="{x:Bind}" Click="ContextLaunch_Click">
+                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="{x:Bind PrimaryActionGlyph, Mode=OneWay}" /></MenuFlyoutItem.Icon>
                                                 </MenuFlyoutItem>
-                                                <MenuFlyoutItem Text="Run as Administrator" Tag="{x:Bind}" Click="ContextLaunchAdmin_Click">
-                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEA18;" /></MenuFlyoutItem.Icon>
+                                                <MenuFlyoutItem Text="{x:Bind OtherActionLabel, Mode=OneWay}" Visibility="{x:Bind OtherActionVisibility, Mode=OneWay}" Tag="{x:Bind}" Click="ContextLaunchAlt_Click">
+                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="{x:Bind OtherActionGlyph, Mode=OneWay}" /></MenuFlyoutItem.Icon>
                                                 </MenuFlyoutItem>
-                                                <MenuFlyoutItem Text="Open Tool Details" Tag="{x:Bind}" Click="ContextDetails_Click">
+                                                <MenuFlyoutItem Text="Open details" Tag="{x:Bind}" Click="ContextDetails_Click">
                                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE946;" /></MenuFlyoutItem.Icon>
                                                 </MenuFlyoutItem>
                                                 <MenuFlyoutSeparator />
-                                                <MenuFlyoutItem Text="Unpin from Quick Access" Tag="{x:Bind}" Click="ContextTogglePin_Click">
-                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE77A;" /></MenuFlyoutItem.Icon>
+                                                <MenuFlyoutItem Text="{x:Bind PinTooltip, Mode=OneWay}" Tag="{x:Bind}" Click="ContextTogglePin_Click">
+                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="{x:Bind PinGlyph, Mode=OneWay}" /></MenuFlyoutItem.Icon>
                                                 </MenuFlyoutItem>
                                             </MenuFlyout>
                                         </Button.ContextFlyout>
-                                        <Grid>
-                                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="7">
-                                                <Grid Width="34" Height="34" HorizontalAlignment="Center">
-                                                    <Image
-                                                        Source="{x:Bind IconImageSource, Mode=OneWay}"
-                                                        Visibility="{x:Bind CustomIconVisibility, Mode=OneWay}"
-                                                        Width="32"
-                                                        Height="32" />
-                                                    <Border
-                                                        Visibility="{x:Bind FallbackIconVisibility, Mode=OneWay}"
-                                                        Background="{x:Bind CliIconTileBrush}"
-                                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                                        BorderThickness="1"
-                                                        CornerRadius="7"
-                                                        Width="32"
-                                                        Height="32">
-                                                        <FontIcon
-                                                            Glyph="{x:Bind FallbackGlyph}"
-                                                            FontSize="15"
-                                                            Foreground="White" />
-                                                    </Border>
-                                                </Grid>
+                                        <Grid ColumnSpacing="{StaticResource HubCardSpacing}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid
+                                                Width="{StaticResource HubToolIconSize}"
+                                                Height="{StaticResource HubToolIconSize}"
+                                                VerticalAlignment="Center">
+                                                <Image
+                                                    Source="{x:Bind IconImageSource, Mode=OneWay}"
+                                                    AutomationProperties.AccessibilityView="Raw"
+                                                    Visibility="{x:Bind CustomIconVisibility, Mode=OneWay}" />
+                                                <Border
+                                                    Style="{StaticResource HubGlyphPlateStyle}"
+                                                    Visibility="{x:Bind FallbackIconVisibility, Mode=OneWay}">
+                                                    <FontIcon
+                                                        Glyph="{x:Bind FallbackGlyph, Mode=OneWay}"
+                                                        FontSize="{StaticResource HubToolIconSmallSize}" />
+                                                </Border>
+                                            </Grid>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                                 <TextBlock
-                                                    Text="{x:Bind DisplayName}"
-                                                    FontSize="12.5"
-                                                    FontWeight="SemiBold"
-                                                    TextAlignment="Center"
-                                                    TextTrimming="CharacterEllipsis"
-                                                    MaxLines="1" />
+                                                    Text="{x:Bind DisplayName, Mode=OneWay}"
+                                                    Style="{StaticResource HubCardTitleTextBlockStyle}"
+                                                    TextWrapping="Wrap" />
+                                                <controls:WrapPanel HorizontalSpacing="{StaticResource HubItemSpacing}">
+                                                    <TextBlock Text="{x:Bind TypeBadgeText, Mode=OneWay}" Style="{StaticResource HubCaptionTextBlockStyle}" />
+                                                    <StackPanel
+                                                        Orientation="Horizontal"
+                                                        Spacing="4"
+                                                        Visibility="{x:Bind AdminBadgeVisibility, Mode=OneWay}">
+                                                        <FontIcon
+                                                            Glyph="&#xEA18;"
+                                                            FontSize="{StaticResource HubIconSize}"
+                                                            Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                                                        <TextBlock Text="Admin" Style="{StaticResource HubCaptionTextBlockStyle}" />
+                                                    </StackPanel>
+                                                </controls:WrapPanel>
                                             </StackPanel>
-
-                                            <FontIcon
-                                                Visibility="{x:Bind AdminBadgeVisibility}"
-                                                Glyph="&#xEA18;"
-                                                FontSize="10"
-                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                HorizontalAlignment="Right"
-                                                VerticalAlignment="Top"
-                                                Opacity="0.65"
-                                                ToolTipService.ToolTip="Administrator recommended" />
                                         </Grid>
                                     </Button>
                                 </DataTemplate>
                             </ItemsRepeater.ItemTemplate>
                         </ItemsRepeater>
+
+                        <Border x:Name="NoPinnedToolsCard" Style="{StaticResource HubCardStyle}">
+                            <StackPanel Spacing="{StaticResource HubCardSpacing}">
+                                <StackPanel Spacing="2">
+                                    <TextBlock Text="No pinned tools" Style="{StaticResource HubCardTitleTextBlockStyle}" />
+                                    <TextBlock
+                                        Text="Pin a tool in All Tools and it shows up here."
+                                        Style="{StaticResource HubCaptionTextBlockStyle}" />
+                                </StackPanel>
+                                <Button x:Name="ChooseToolsButton" Content="Choose tools to pin" Click="BrowseAll_Click" />
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
-                </Border>
 
-                <Border Style="{StaticResource HubCardStyle}" Padding="16,14">
-                    <StackPanel Spacing="10">
-                        <TextBlock Text="Quick commands" FontSize="15" FontWeight="SemiBold" />
-
-                        <ItemsRepeater x:Name="QuickCliCommandsRepeater">
+                    <StackPanel x:Name="QuickCommandsSection" Spacing="{StaticResource HubCardSpacing}">
+                        <TextBlock Text="Quick commands" Style="{StaticResource HubSectionTitleTextBlockStyle}" />
+                        <!-- Each row holds two buttons, so Tab visits every button here. The card grids are one tab stop each. -->
+                        <ItemsRepeater x:Name="QuickCommandsRepeater" TabFocusNavigation="Local">
                             <ItemsRepeater.Layout>
-                                <UniformGridLayout
-                                    MinItemWidth="340"
-                                    MaximumRowsOrColumns="2"
-                                    MinColumnSpacing="12"
-                                    MinRowSpacing="6"
-                                    ItemsStretch="Fill" />
+                                <views:CardGridLayout MinColumnWidth="440" Spacing="{StaticResource HubItemSpacing}" />
                             </ItemsRepeater.Layout>
                             <ItemsRepeater.ItemTemplate>
-                                <DataTemplate x:DataType="views:QuickCliShortcutItem">
-                                    <Button
-                                        HorizontalAlignment="Stretch"
-                                        HorizontalContentAlignment="Stretch"
-                                        Padding="12,8"
-                                        CornerRadius="6"
-                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                        BorderThickness="1"
-                                        Tag="{x:Bind}"
-                                        AutomationProperties.Name="{x:Bind Label}"
-                                        Click="QuickCliCommand_Click">
-                                        <Grid ColumnSpacing="12">
+                                <DataTemplate x:DataType="views:QuickCommand">
+                                    <Border Style="{StaticResource HubCardStyle}" Padding="16,8">
+                                        <Grid ColumnSpacing="{StaticResource HubItemSpacing}">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock
-                                                Grid.Column="0"
-                                                Text="{x:Bind Label}"
-                                                FontSize="13"
-                                                VerticalAlignment="Center"
-                                                TextTrimming="CharacterEllipsis" />
-                                            <Border Grid.Column="1" Style="{StaticResource KeycapBadgeStyle}">
+                                            <StackPanel VerticalAlignment="Center" Spacing="2">
                                                 <TextBlock
-                                                    Text="{x:Bind CommandKeycap}"
-                                                    FontFamily="Cascadia Mono, Consolas"
-                                                    FontSize="11.5" />
-                                            </Border>
+                                                    Text="{x:Bind Label}"
+                                                    Style="{StaticResource HubCardTitleTextBlockStyle}"
+                                                    TextWrapping="Wrap" />
+                                                <TextBlock
+                                                    Text="{x:Bind CommandLine}"
+                                                    Style="{StaticResource HubCaptionTextBlockStyle}"
+                                                    FontFamily="Cascadia Mono, Consolas" />
+                                            </StackPanel>
+                                            <Button
+                                                Grid.Column="1"
+                                                VerticalAlignment="Center"
+                                                Tag="{x:Bind}"
+                                                AutomationProperties.Name="{x:Bind RunName}"
+                                                Click="RunQuickCommand_Click">
+                                                <StackPanel Orientation="Horizontal" Spacing="{StaticResource HubItemSpacing}">
+                                                    <FontIcon Glyph="&#xE768;" FontSize="{StaticResource HubIconSize}" />
+                                                    <TextBlock Text="Run" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button
+                                                Grid.Column="2"
+                                                Style="{StaticResource SubtleButtonStyle}"
+                                                VerticalAlignment="Center"
+                                                Tag="{x:Bind}"
+                                                AutomationProperties.Name="{x:Bind CopyName}"
+                                                ToolTipService.ToolTip="Copy command"
+                                                Click="CopyQuickCommand_Click">
+                                                <FontIcon Glyph="&#xE8C8;" FontSize="{StaticResource HubIconSize}" />
+                                            </Button>
                                         </Grid>
-                                    </Button>
+                                    </Border>
                                 </DataTemplate>
                             </ItemsRepeater.ItemTemplate>
                         </ItemsRepeater>
                     </StackPanel>
-                </Border>
 
-                <Border
-                    x:Name="RecentToolsCard"
-                    Style="{StaticResource HubCardStyle}"
-                    Padding="16,12"
-                    Visibility="Collapsed">
-                    <Grid ColumnSpacing="14">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock
-                            Grid.Column="0"
-                            Text="Recent"
-                            FontSize="13.5"
-                            FontWeight="SemiBold"
-                            VerticalAlignment="Center" />
-                        <WrapPanel
+                    <StackPanel x:Name="RecentToolsSection" Spacing="{StaticResource HubCardSpacing}">
+                        <TextBlock Text="Recent" Style="{StaticResource HubSectionTitleTextBlockStyle}" />
+                        <controls:WrapPanel
                             x:Name="RecentToolsWrap"
-                            Grid.Column="1"
-                            ItemSpacing="8"
-                            LineSpacing="6" />
-                    </Grid>
-                </Border>
+                            HorizontalSpacing="{StaticResource HubItemSpacing}"
+                            VerticalSpacing="{StaticResource HubItemSpacing}" />
+                    </StackPanel>
+                </StackPanel>
             </StackPanel>
-        </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

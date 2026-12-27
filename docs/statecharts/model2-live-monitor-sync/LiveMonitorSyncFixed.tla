@@ -1,13 +1,13 @@
 ----------------------- MODULE LiveMonitorSyncFixed -----------------------
 (*
-  Formal model of the FIXED LiveMonitor subscription, pause & reconnect sync (Wave 6c):
+  Formal model of the fixed LiveMonitor subscription, pause, and reconnect sync:
   - RunnerClient.SetMonitorAsync caches confirmed (section, paused) ONLY after reply.Ok.
   - SysinternalsMonitorStore tracks _lastConfirmedSection / _lastConfirmedPaused separately
     from desired state: on failed toggle matching latest _intentSeq, rolls back to
-    _lastConfirmed (NEVER an unconfirmed intermediate click - fixes M3!).
+    _lastConfirmed (never an unconfirmed intermediate click).
   - Detach() clears RunnerClient cache AND if user detaches during Reconciling,
     ReconnectCompleted -> ReconcileSubscriptionAfterReconnect observes _attachCount == 0
-    and explicitly sends stop/cleanup so Runner never keeps polling for nobody (fixes M2!).
+    and explicitly sends stop/cleanup so Runner never keeps polling for nobody.
 *)
 EXTENDS Naturals
 
@@ -80,8 +80,8 @@ DetachQuiescent ==
     /\ runnerActive' = FALSE
     /\ UNCHANGED <<pipe, uiMode, lastConfirmed, inFlightToggles, runnerMode, reconnected>>
 
-(* M2 FIX: Detach while TryReconnectAsync is in Reconciling!
-   Marks uiAttached = FALSE and transitions to CleanupStop so ReconcileSubscriptionAfterReconnect
+(* Detach while TryReconnectAsync is in Reconciling:
+   marks uiAttached = FALSE and transitions to CleanupStop so ReconcileSubscriptionAfterReconnect
    explicitly sends monitor.set(null, false) after reconnect commits. *)
 DetachDuringReconciling ==
     /\ syncState = "Reconciling"
@@ -93,7 +93,7 @@ DetachDuringReconciling ==
                    runnerActive, runnerMode, reconnected>>
 
 (* Reconnect commits after user detached mid-reconcile -> ReconcileSubscriptionAfterReconnect
-   detects _attachCount == 0 and sends stop cleanup so Runner stays Stopped (M2 fix!) *)
+   detects _attachCount == 0 and sends stop cleanup so Runner stays Stopped. *)
 ReconnectCleanupStop ==
     /\ syncState = "CleanupStop"
     /\ pipe = "Replaying"
@@ -115,7 +115,7 @@ UserFirstToggle ==
     /\ UNCHANGED <<pipe, uiAttached, lastConfirmed, confirmedHasSub,
                    runnerActive, runnerMode, reconnected>>
 
-(* M3: Rapid click 2 while click 1 is still in flight: ProcPause -> ConnRun *)
+(* Rapid click 2 while click 1 is still in flight: ProcPause -> ConnRun *)
 UserSecondRapidToggle ==
     /\ syncState = "Syncing"
     /\ inFlightToggles = 1
@@ -146,7 +146,7 @@ ToggleRpcSucceeds ==
     /\ syncState' = "Synced"
     /\ UNCHANGED <<pipe, uiAttached, uiMode, reconnected>>
 
-(* M3 FIX: Latest toggle fails -> rolls back strictly to lastConfirmed (NEVER unconfirmed intermediate click!) *)
+(* Latest toggle fails -> rolls back strictly to lastConfirmed (never an unconfirmed click) *)
 ToggleRpcFailsRollsBackToConfirmed ==
     /\ syncState = "Syncing"
     /\ inFlightToggles = 1

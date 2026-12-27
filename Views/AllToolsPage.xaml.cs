@@ -2,58 +2,176 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using CommunityToolkit.WinUI;
 using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Controls.Tabular;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
+using SysinternalsHub.Controls;
 using SysinternalsHub.Models;
-using SysinternalsHub.Services;
+using Windows.Foundation;
 using Windows.System;
+using Windows.UI.ViewManagement;
+using WinUI.TableView;
 
 namespace SysinternalsHub.Views;
 
 public sealed partial class AllToolsPage : Page
 {
-    private readonly record struct AllToolsFilterState(
+    private readonly record struct VisitState(
         string ViewMode,
         bool GroupByCategory,
         string TypeFilter,
-        SysinternalsCategory? CategoryFilter,
-        string SearchQuery);
+        string SearchQuery,
+        double ScrollOffset,
+        string? OpenedToolId);
 
-    private static readonly Dictionary<int, AllToolsFilterState> s_stateByDepth = new();
+    private readonly record struct EmptyStateContent(
+        string Glyph,
+        string Title,
+        Func<AllToolsPage, string> Message,
+        string ActionLabel,
+        string ActionStyleKey,
+        Action<AllToolsPage> Act);
+
+    private static readonly Dictionary<CatalogEmptyReason, EmptyStateContent> s_emptyStates = new()
+    {
+        [CatalogEmptyReason.NoPinnedTools] = new(
+            "\uE718",
+            "No pinned tools",
+            _ => "Pin the tools you use most. They appear here and in Quick access on Home.",
+            "Show all tools",
+            "DefaultButtonStyle",
+            page => page.ShowPageWithFilters(page._categoryFilter, "all", page.FilterBox.Text).FocusFilterBox()),
+        [CatalogEmptyReason.NoFilterMatches] = new(
+            "\uE721",
+            "No matching tools",
+            page => page.DescribeNoMatches(),
+            "Clear filters",
+            "DefaultButtonStyle",
+            page => page.ShowPageWithFilters(null, "all", string.Empty).FocusFilterBox()),
+    };
+
+    private static readonly Dictionary<MissingSuiteReason, EmptyStateContent> s_missingSuite = new()
+    {
+        [MissingSuiteReason.NotInstalled] = new(
+            "\uE896",
+            "Install the Sysinternals Suite",
+            _ => "SysHub does not include the Microsoft tools. Install the official suite and SysHub finds them automatically.",
+            "See install options",
+            "AccentButtonStyle",
+            _ => App.MainWindowInstance?.NavigateToTag("home")),
+        [MissingSuiteReason.NotFoundWhileElevated] = new(
+            "\uE7BA",
+            "SysHub found no tools while running as administrator",
+            _ => "In that mode it skips some folders, such as those in your user account. Start SysHub without administrator rights to search them too, or install the suite from Microsoft Store.",
+            "See install options",
+            "AccentButtonStyle",
+            _ => App.MainWindowInstance?.NavigateToTag("home")),
+        [MissingSuiteReason.CustomFolderHasNoTools] = new(
+            "\uE8B7",
+            "No Sysinternals tools in your custom folder",
+            _ => "SysHub looks only in the folder you chose. Choose another one in Settings, or clear it so SysHub can look for the tools itself.",
+            "Open Settings",
+            "AccentButtonStyle",
+            _ => App.MainWindowInstance?.NavigateToTag("settings")),
+        [MissingSuiteReason.CustomFolderIgnoredWhileElevated] = new(
+            "\uE8B7",
+            "SysHub can't use your custom folder while it runs as administrator",
+            _ => "Start SysHub without administrator rights to use the tools in it.",
+            "Open Settings",
+            "AccentButtonStyle",
+            _ => App.MainWindowInstance?.NavigateToTag("settings")),
+    };
+
+    private static readonly UISettings s_uiSettings = new();
+    private static readonly Dictionary<int, VisitState> s_stateByDepth = new();
     private static string s_preferredViewMode = "cards";
     private static bool s_preferredGroupByCategory;
 
     private readonly ObservableCollection<ToolInfo> _filteredTools = new();
-    private readonly TableViewSource _tableSource;
+    private readonly (TableViewColumn Column, double MinTableWidth)[] _collapsibleColumns;
 
     private string _typeFilter = "all";
+    private string _appliedQuery = string.Empty;
     private string _viewMode = "cards";
     private bool _groupByCategory;
     private SysinternalsCategory? _categoryFilter;
     private int _navigationDepth;
+    private double _scrollOffsetToRestore;
+    private string? _toolIdToFocus;
+    private string? _openedToolId;
     private bool _initializing = true;
     private bool _pageLoaded;
-    private bool _hasEmptyResults;
+    private CatalogEmptyReason _emptyReason;
+    private EmptyStateContent _emptyState;
 
     public AllToolsPage()
     {
         InitializeComponent();
         PopulateCategories();
+        MovePagePaddingInsideCardScroller();
 
-        _tableSource = TableViewSource.From(_filteredTools);
-        _tableSource.IsLiveShaping = true;
-        ToolsTableView.ItemsSource = _tableSource;
+        double addedWidth = 0;
+        foreach (var column in new[] { PinColumn, ActionsColumn })
+        {
+            double width = column.Width.Value;
+            column.Width = new GridLength(width * s_uiSettings.TextScaleFactor);
+            addedWidth += column.Width.Value - width;
+        }
+
+        _collapsibleColumns =
+        [
+            (ExecutableColumn, 860 + addedWidth),
+            (VersionColumn, 860 + addedWidth),
+            (SizeColumn, 620 + addedWidth),
+            (TypeColumn, 540 + addedWidth),
+            (CategoryColumn, 460 + addedWidth),
+        ];
+
+        ToolsGridRepeater.ItemsSource = _filteredTools;
+        ToolsTableView.AllowLiveShaping = true;
+        ToolsTableView.ItemsSource = _filteredTools;
+        HubTable.OpenOnDoubleClick(ToolsTableView, item =>
+        {
+            OpenDetails((ToolInfo)item);
+            return Task.CompletedTask;
+        });
 
         _initializing = false;
         Loaded += AllToolsPage_Loaded;
         Unloaded += AllToolsPage_Unloaded;
     }
+
+    internal static double TwoCaptionLinesHeight => 2 * 16 * s_uiSettings.TextScaleFactor;
+
+    internal static string TypeAndCategory(string type, string category) => $"{type}  •  {category}";
+
+    internal static string ActionName(string action, string tool) => $"{action}: {tool}";
+
+    internal static Visibility CollapsedWhen(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
+
+    // A stretched element narrower than its slot is centered, so past its MaxWidth the page would drift right as the window grows.
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        PageRoot.Arrange(new Rect(0, 0, Math.Min(finalSize.Width, PageRoot.MaxWidth), finalSize.Height));
+        return finalSize;
+    }
+
+    private void MovePagePaddingInsideCardScroller()
+    {
+        var padding = PageRoot.Padding;
+        CardsScrollViewer.Margin = new Thickness(-padding.Left, 0, -padding.Right, -padding.Bottom);
+        ToolsGridRepeater.Margin = new Thickness(padding.Left, 0, padding.Right, padding.Bottom);
+    }
+
+    private ScrollViewer? ActiveScroller =>
+        _viewMode == "table" ? ToolsTableView.FindDescendant("ScrollViewer") as ScrollViewer : CardsScrollViewer;
 
     private void AllToolsPage_Loaded(object sender, RoutedEventArgs e)
     {
@@ -65,8 +183,7 @@ public sealed partial class AllToolsPage : Page
         _initializing = true;
         try
         {
-            SyncSegmentedControlsToState();
-            SyncFilterControlsToState();
+            SyncControlsToState();
         }
         finally
         {
@@ -75,7 +192,56 @@ public sealed partial class AllToolsPage : Page
         }
 
         UpdateViewModeVisibility();
+        if (_appliedQuery.Length > 0) AnnounceResults();
+        if (_scrollOffsetToRestore > 0)
+        {
+            UpdateLayout();
+            if (ActiveScroller is { } scroller)
+            {
+                scroller.ViewChanged += FocusOpenedToolOnceScrolled;
+                if (scroller.ChangeView(null, _scrollOffsetToRestore, null, disableAnimation: true)) return;
+                scroller.ViewChanged -= FocusOpenedToolOnceScrolled;
+            }
+        }
+        _ = FocusOpenedToolAsync();
     }
+
+    private void FocusOpenedToolOnceScrolled(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (e.IsIntermediate || sender is not ScrollViewer scroller) return;
+        scroller.ViewChanged -= FocusOpenedToolOnceScrolled;
+        double reachable = Math.Min(_scrollOffsetToRestore, scroller.ScrollableHeight);
+        if (Math.Abs(scroller.VerticalOffset - reachable) < 1) DispatcherQueue.TryEnqueue(() => _ = FocusOpenedToolAsync());
+    }
+
+    private async Task FocusOpenedToolAsync()
+    {
+        if (!_pageLoaded || _filteredTools.FirstOrDefault(t => t.Id == _toolIdToFocus) is not { } tool) return;
+
+        UpdateLayout();
+        if (_viewMode == "table")
+        {
+            if (await HubTable.BringIntoView(ToolsTableView, ToolsTableView.Items.IndexOf(tool)) is { } row)
+            {
+                HubTable.Focus(row, column: null);
+            }
+            return;
+        }
+
+        var card = (Control)ToolsGridRepeater.GetOrCreateElement(_filteredTools.IndexOf(tool));
+        UpdateLayout();
+        card.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        card.Focus(FocusState.Programmatic);
+    }
+
+    private void OpenDetails(ToolInfo tool)
+    {
+        _openedToolId = tool.Id;
+        App.MainWindowInstance?.NavigateToTool(tool);
+    }
+
+    private void ScrollTo(double offset)
+        => ActiveScroller?.ChangeView(null, offset, null, disableAnimation: true);
 
     private void AllToolsPage_Unloaded(object sender, RoutedEventArgs e)
     {
@@ -85,7 +251,7 @@ public sealed partial class AllToolsPage : Page
     }
 
     private void Discovery_Changed(object? sender, EventArgs e)
-        => DispatcherQueue.TryEnqueue(ApplyFilters);
+        => DispatcherQueue.TryEnqueue(() => ApplyFilters(announce: false));
 
     private void PopulateCategories()
     {
@@ -107,63 +273,27 @@ public sealed partial class AllToolsPage : Page
 
         if (e.NavigationMode == NavigationMode.New)
         {
-            var staleDepths = s_stateByDepth.Keys.Where(k => k >= _navigationDepth).ToList();
-            foreach (var depth in staleDepths)
+            foreach (var depth in s_stateByDepth.Keys.Where(k => k >= _navigationDepth).ToList())
             {
                 s_stateByDepth.Remove(depth);
             }
-
-            _viewMode = s_preferredViewMode;
-            _groupByCategory = s_preferredGroupByCategory;
-            _categoryFilter = null;
-            _typeFilter = "all";
-            FilterBox.Text = string.Empty;
-
-            if (e.Parameter is AllToolsNavigationArgs args)
-            {
-                if (args.Category is SysinternalsCategory cat)
-                {
-                    _categoryFilter = cat;
-                }
-
-                if (!string.IsNullOrWhiteSpace(args.SearchQuery))
-                {
-                    FilterBox.Text = args.SearchQuery;
-                }
-            }
         }
-        else if (s_stateByDepth.TryGetValue(_navigationDepth, out var saved))
-        {
-            _viewMode = saved.ViewMode;
-            _groupByCategory = saved.GroupByCategory;
-            _typeFilter = saved.TypeFilter;
-            _categoryFilter = saved.CategoryFilter;
-            FilterBox.Text = saved.SearchQuery;
-        }
-        else
-        {
-            _viewMode = s_preferredViewMode;
-            _groupByCategory = s_preferredGroupByCategory;
-            _categoryFilter = null;
-            _typeFilter = "all";
-            FilterBox.Text = string.Empty;
 
-            if (e.Parameter is AllToolsNavigationArgs args)
-            {
-                if (args.Category is SysinternalsCategory cat)
-                {
-                    _categoryFilter = cat;
-                }
-                if (!string.IsNullOrWhiteSpace(args.SearchQuery))
-                {
-                    FilterBox.Text = args.SearchQuery;
-                }
-            }
-        }
+        var args = e.Parameter as AllToolsNavigationArgs;
+        var visit = s_stateByDepth.TryGetValue(_navigationDepth, out var saved)
+            ? saved
+            : new VisitState(s_preferredViewMode, s_preferredGroupByCategory, "all", args?.SearchQuery ?? string.Empty, ScrollOffset: 0, OpenedToolId: null);
+
+        _categoryFilter = args?.Category;
+        _viewMode = visit.ViewMode;
+        _groupByCategory = visit.GroupByCategory;
+        _typeFilter = visit.TypeFilter;
+        _scrollOffsetToRestore = visit.ScrollOffset;
+        _toolIdToFocus = visit.OpenedToolId;
+        FilterBox.Text = visit.SearchQuery;
 
         GroupByCategoryToggle.IsChecked = _groupByCategory;
-        SyncSegmentedControlsToState();
-        SyncFilterControlsToState();
+        SyncControlsToState();
         ApplyTableGrouping(_groupByCategory);
 
         _initializing = false;
@@ -173,22 +303,13 @@ public sealed partial class AllToolsPage : Page
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
-        SaveSessionState();
-    }
-
-    private void SaveSessionState()
-    {
         s_preferredViewMode = _viewMode;
         s_preferredGroupByCategory = _groupByCategory;
-        s_stateByDepth[_navigationDepth] = new AllToolsFilterState(
-            ViewMode: _viewMode,
-            GroupByCategory: _groupByCategory,
-            TypeFilter: _typeFilter,
-            CategoryFilter: _categoryFilter,
-            SearchQuery: FilterBox?.Text ?? string.Empty);
+        s_stateByDepth[_navigationDepth] = new VisitState(
+            _viewMode, _groupByCategory, _typeFilter, FilterBox.Text, ActiveScroller?.VerticalOffset ?? 0, _openedToolId);
     }
 
-    private void SyncSegmentedControlsToState()
+    private void SyncControlsToState()
     {
         ViewModeSegmented.SelectedIndex = _viewMode == "table" ? 1 : 0;
         TypeSegmented.SelectedIndex = _typeFilter switch
@@ -198,45 +319,38 @@ public sealed partial class AllToolsPage : Page
             "pinned" => 3,
             _ => 0
         };
-    }
-
-    private void SyncFilterControlsToState()
-    {
-        TypeSegmented.SelectedIndex = _typeFilter switch
-        {
-            "gui" => 1,
-            "cli" => 2,
-            "pinned" => 3,
-            _ => 0
-        };
-
-        CategoryComboBox.SelectedIndex = 0;
-        if (_categoryFilter is SysinternalsCategory cat)
-        {
-            for (int i = 0; i < CategoryComboBox.Items.Count; i++)
-            {
-                if (CategoryComboBox.Items[i] is ComboBoxItem ci && ci.Tag is SysinternalsCategory c && c == cat)
-                {
-                    CategoryComboBox.SelectedIndex = i;
-                    break;
-                }
-            }
-        }
+        CategoryComboBox.SelectedItem = CategoryComboBox.Items
+            .OfType<ComboBoxItem>()
+            .First(item => item.Tag as SysinternalsCategory? == _categoryFilter);
     }
 
     private void FilterBarGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        bool wrapFilter = e.NewSize.Width < 740;
-        Grid.SetRow(FilterBox, wrapFilter ? 1 : 0);
-        Grid.SetColumn(FilterBox, wrapFilter ? 0 : 2);
-        Grid.SetColumnSpan(FilterBox, wrapFilter ? 3 : 1);
+        double width = e.NewSize.Width;
+
+        bool twoRows = width < 740;
+        FilterBarGrid.RowSpacing = twoRows ? FilterBarGrid.ColumnSpacing : 0;
+        Grid.SetColumnSpan(TypeSegmented, twoRows ? 3 : 1);
+        Grid.SetRow(CategoryComboBox, twoRows ? 1 : 0);
+        Grid.SetColumn(CategoryComboBox, twoRows ? 0 : 1);
+        Grid.SetRow(FilterBox, twoRows ? 1 : 0);
+        Grid.SetColumn(FilterBox, twoRows ? 1 : 2);
+        Grid.SetColumnSpan(FilterBox, twoRows ? 2 : 1);
+
+        GroupByCategoryLabel.Visibility = CollapsedWhen(width < 620);
+        ToolsTableView.FrozenColumnCount = width < 900 ? 0 : 1;
+        foreach (var (column, minTableWidth) in _collapsibleColumns)
+        {
+            column.Visibility = CollapsedWhen(width < minTableWidth);
+        }
     }
 
-    private void ApplyFilters()
+    private void ApplyFilters(bool announce = true)
     {
         if (_initializing || ToolsGridRepeater is null) return;
 
-        var query = FilterBox.Text?.Trim() ?? string.Empty;
+        var query = FilterBox.Text.Trim();
+        _appliedQuery = query;
         UpdatePageTitle(query);
 
         IEnumerable<ToolInfo> items = App.Discovery.Tools;
@@ -254,25 +368,60 @@ public sealed partial class AllToolsPage : Page
             _ => items
         };
 
-        if (!string.IsNullOrEmpty(query))
+        UpdateFilteredToolsInPlace(query.Length > 0
+            ? ToolSearch.Rank(items, query)
+            : items
+                .OrderByDescending(t => t.IsGui)
+                .ThenBy(t => t.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .ToArray());
+
+        var suite = App.Discovery.InstallInfo;
+        _emptyReason = CatalogEmptyState.Classify(
+            suite,
+            App.Discovery.Tools,
+            pinnedOnly: _typeFilter == "pinned",
+            _filteredTools.Count);
+        if (_emptyReason != CatalogEmptyReason.None)
         {
-            items = items.Where(t =>
-                t.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                t.ExecutableName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                t.ShortDescription.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                t.CategoryName.Contains(query, StringComparison.OrdinalIgnoreCase));
+            _emptyState = _emptyReason == CatalogEmptyReason.SuiteNotInstalled
+                ? s_missingSuite[MissingSuite.Classify(suite, App.Settings.Current.CustomToolsDirectory)]
+                : s_emptyStates[_emptyReason];
+            EmptyStateIcon.Glyph = _emptyState.Glyph;
+            EmptyStateTitle.Text = _emptyState.Title;
+            EmptyStateMessage.Text = _emptyState.Message(this);
+            EmptyStateButton.Content = _emptyState.ActionLabel;
+            EmptyStateButton.Style = (Style)Application.Current.Resources[_emptyState.ActionStyleKey];
         }
-
-        var result = items
-            .OrderByDescending(t => t.IsGui)
-            .ThenBy(t => t.DisplayName, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        _hasEmptyResults = result.Count == 0;
-        ToolsGridRepeater.ItemsSource = result;
-        SyncFilteredCollection(result);
         UpdateViewModeVisibility();
-        SaveSessionState();
+        if (announce && _pageLoaded) AnnounceResults();
+    }
+
+    private void AnnounceResults()
+    {
+        string message = _emptyReason == CatalogEmptyReason.SuiteNotInstalled ? $"No tools found. {EmptyStateTitle.Text}"
+            : _emptyReason != CatalogEmptyReason.None ? EmptyStateTitle.Text
+            : _filteredTools.Count == 1 ? "1 tool found"
+            : $"{_filteredTools.Count} tools found";
+        FrameworkElementAutomationPeer.CreatePeerForElement(PageTitleText)?.RaiseNotificationEvent(
+            AutomationNotificationKind.ActionCompleted,
+            AutomationNotificationProcessing.MostRecent,
+            message,
+            "AllToolsFilterResults");
+    }
+
+    private string DescribeNoMatches()
+    {
+        string tool = _typeFilter switch
+        {
+            "gui" => "GUI app",
+            "cli" => "CLI tool",
+            "pinned" => "pinned tool",
+            _ => "tool"
+        };
+        string scope = _categoryFilter is { } category ? $" in {CategoryMeta.For(category).DisplayName}" : string.Empty;
+        return _appliedQuery.Length > 0
+            ? $"No {tool}{scope} matches \"{_appliedQuery}\"."
+            : $"There is no {tool}{scope}.";
     }
 
     private void UpdatePageTitle(string query)
@@ -291,39 +440,48 @@ public sealed partial class AllToolsPage : Page
         }
     }
 
-    /// <summary>
-    /// Mutates _filteredTools in place so TableViewSource preserves the user's active column sort.
-    /// </summary>
-    private void SyncFilteredCollection(List<ToolInfo> desired)
+    private void UpdateFilteredToolsInPlace(IReadOnlyList<ToolInfo> desired)
     {
         var desiredSet = new HashSet<ToolInfo>(desired);
         for (int i = _filteredTools.Count - 1; i >= 0; i--)
         {
-            if (!desiredSet.Contains(_filteredTools[i]))
-            {
-                _filteredTools.RemoveAt(i);
-            }
+            if (!desiredSet.Contains(_filteredTools[i])) _filteredTools.RemoveAt(i);
         }
 
-        var existingSet = new HashSet<ToolInfo>(_filteredTools);
-        foreach (var tool in desired)
+        for (int i = 0; i < desired.Count; i++)
         {
-            if (!existingSet.Contains(tool))
-            {
-                _filteredTools.Add(tool);
-            }
+            if (i < _filteredTools.Count && _filteredTools[i] == desired[i]) continue;
+
+            _filteredTools.Remove(desired[i]);
+            _filteredTools.Insert(i, desired[i]);
         }
+
+        for (int i = 0; i < _filteredTools.Count; i++)
+        {
+            if (ToolsGridRepeater.TryGetElement(i) is { } card) SetPositionInSet(card, i);
+        }
+    }
+
+    private void ToolsGridRepeater_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
+        => SetPositionInSet(args.Element, args.Index);
+
+    private void SetPositionInSet(UIElement card, int index)
+    {
+        AutomationProperties.SetPositionInSet(card, index + 1);
+        AutomationProperties.SetSizeOfSet(card, _filteredTools.Count);
     }
 
     private void ApplyTableGrouping(bool groupByCategory)
     {
+        var groups = ToolsTableView.GroupDescriptions;
+        if (groupByCategory == groups.Count > 0) return;
         if (groupByCategory)
         {
-            _tableSource.GroupBy(obj => obj is ToolInfo t ? t.CategoryName : string.Empty);
+            groups.Add(new GroupDescription(nameof(ToolInfo.CategoryName)));
         }
         else
         {
-            _tableSource.ClearGroupBy();
+            groups.Clear();
         }
     }
 
@@ -351,17 +509,11 @@ public sealed partial class AllToolsPage : Page
             GroupByCategoryToggle.Visibility = isTable ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        if (_hasEmptyResults)
-        {
-            EmptyStatePanel.Visibility = Visibility.Visible;
-            CardsScrollViewer.Visibility = Visibility.Collapsed;
-            ToolsTableContainer.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        EmptyStatePanel.Visibility = Visibility.Collapsed;
-        CardsScrollViewer.Visibility = isTable ? Visibility.Collapsed : Visibility.Visible;
-        ToolsTableContainer.Visibility = isTable ? Visibility.Visible : Visibility.Collapsed;
+        FilterBarGrid.Visibility = CollapsedWhen(_emptyReason == CatalogEmptyReason.SuiteNotInstalled);
+        bool isEmpty = _emptyReason != CatalogEmptyReason.None;
+        EmptyStatePanel.Visibility = CollapsedWhen(!isEmpty);
+        CardsScrollViewer.Visibility = CollapsedWhen(isEmpty || isTable);
+        ToolsTableContainer.Visibility = CollapsedWhen(isEmpty || !isTable);
     }
 
     private void ViewModeSegmented_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -371,7 +523,6 @@ public sealed partial class AllToolsPage : Page
         {
             _viewMode = tag;
             UpdateViewModeVisibility();
-            SaveSessionState();
         }
     }
 
@@ -380,93 +531,52 @@ public sealed partial class AllToolsPage : Page
         if (_initializing) return;
         _groupByCategory = GroupByCategoryToggle.IsChecked == true;
         ApplyTableGrouping(_groupByCategory);
-        SaveSessionState();
     }
 
-    private void ToolCard_Loaded(object sender, RoutedEventArgs e)
+    // The table would take Enter as a move to the next row, so the page sees keys before it does.
+    private void ToolsTableView_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (sender is UIElement el)
-        {
-            CompositionHelper.AttachSpringHover(el, 1.022f, -2.5f);
-        }
+        if (HubTable.HandleHeadingKey(ToolsTableView, e)
+            || e.Key != VirtualKey.Enter
+            || HubTable.IsInsideButton(e.OriginalSource)
+            || HubTable.RowAt(e.OriginalSource)?.Content is not ToolInfo tool) return;
+        e.Handled = true;
+        OpenDetails(tool);
     }
 
-    private void ToolCard_Tapped(object sender, TappedRoutedEventArgs e)
+    private void EmptyStateButton_Click(object sender, RoutedEventArgs e)
+        => _emptyState.Act(this);
+
+    private AllToolsPage ShowPageWithFilters(SysinternalsCategory? category, string typeFilter, string query)
     {
-        if (IsInsideButton(e.OriginalSource as DependencyObject))
+        var page = this;
+        if (category != _categoryFilter && App.MainWindowInstance is { } window)
         {
-            return;
+            window.NavigateToTag(category is { } c ? $"cat:{CategoryMeta.For(c).Key}" : "all");
+            page = window.MainContentFrame.Content as AllToolsPage ?? this;
         }
-        if (sender is FrameworkElement { Tag: ToolInfo tool })
-        {
-            e.Handled = true;
-            App.MainWindowInstance?.NavigateToTool(tool);
-        }
+
+        page._initializing = true;
+        page._typeFilter = typeFilter;
+        page.FilterBox.Text = query;
+        page.SyncControlsToState();
+        page._initializing = false;
+        page.ApplyFilters();
+        return page;
     }
 
-    private void ToolsTableView_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    private void FocusFilterBox()
     {
-        var source = e.OriginalSource as DependencyObject;
-        var row = FindAncestorTableViewRow(source);
-        if (row is null || IsInsideButton(source))
-        {
-            return;
-        }
-        if ((row.DataContext as ToolInfo ?? ToolsTableView.SelectedItem as ToolInfo) is ToolInfo tool)
-        {
-            e.Handled = true;
-            App.MainWindowInstance?.NavigateToTool(tool);
-        }
+        if (_pageLoaded) FilterBox.Focus(FocusState.Programmatic);
+        else Loaded += (_, _) => FilterBox.Focus(FocusState.Programmatic);
     }
 
-    private void ToolsTableView_KeyDown(object sender, KeyRoutedEventArgs e)
+    // Left unhandled while the filter box is hidden, so the window's own Ctrl+F still reaches the titlebar search.
+    private void FocusFilterBox_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (e.Key != VirtualKey.Enter) return;
-        var source = e.OriginalSource as DependencyObject;
-        var row = FindAncestorTableViewRow(source);
-        if (row is null || IsInsideButton(source))
-        {
-            return;
-        }
-        if ((row.DataContext as ToolInfo ?? ToolsTableView.SelectedItem as ToolInfo) is ToolInfo tool)
-        {
-            e.Handled = true;
-            App.MainWindowInstance?.NavigateToTool(tool);
-        }
-    }
-
-    private static TableViewRow? FindAncestorTableViewRow(DependencyObject? source)
-    {
-        var cur = source;
-        while (cur is not null)
-        {
-            if (cur is TableViewRow row) return row;
-            if (cur is TableViewColumnHeader || cur is TableViewGroupHeader || cur is TableView) return null;
-            cur = VisualTreeHelper.GetParent(cur);
-        }
-        return null;
-    }
-
-    private static bool IsInsideButton(DependencyObject? source)
-    {
-        var cur = source;
-        while (cur is not null)
-        {
-            if (cur is ButtonBase) return true;
-            cur = VisualTreeHelper.GetParent(cur);
-        }
-        return false;
-    }
-
-    private void ClearFiltersButton_Click(object sender, RoutedEventArgs e)
-    {
-        _initializing = true;
-        _typeFilter = "all";
-        _categoryFilter = null;
-        FilterBox.Text = string.Empty;
-        SyncFilterControlsToState();
-        _initializing = false;
-        ApplyFilters();
+        if (FilterBarGrid.Visibility == Visibility.Collapsed) return;
+        args.Handled = true;
+        FilterBox.Focus(FocusState.Keyboard);
     }
 
     private void TypeSegmented_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -476,56 +586,67 @@ public sealed partial class AllToolsPage : Page
         {
             _typeFilter = tag;
             ApplyFilters();
+            ScrollTo(0);
         }
+    }
+
+    private void CategoryComboBox_Loaded(object sender, RoutedEventArgs e)
+    {
+        // The box acts on the wheel before its own event is raised, so the wheel has to be stopped one level inside it.
+        if (VisualTreeHelper.GetChildrenCount(CategoryComboBox) == 0) return;
+        ((UIElement)VisualTreeHelper.GetChild(CategoryComboBox, 0)).PointerWheelChanged += (_, args) => args.Handled = !CategoryComboBox.IsDropDownOpen;
+    }
+
+    private void CategoryComboBox_DropDownOpened(object sender, object e) => CategoryComboBox.IsTextSearchEnabled = true;
+
+    private void CategoryComboBox_DropDownClosed(object sender, object e) => CategoryComboBox.IsTextSearchEnabled = false;
+
+    private void CategoryComboBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (CategoryComboBox.IsDropDownOpen || e.Key is not (VirtualKey.Up or VirtualKey.Down or VirtualKey.Home or VirtualKey.End)) return;
+        CategoryComboBox.IsDropDownOpen = true;
+        e.Handled = true;
     }
 
     private void CategoryComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_initializing) return;
-        if (CategoryComboBox.SelectedItem is ComboBoxItem ci)
-        {
-            _categoryFilter = ci.Tag is SysinternalsCategory cat ? cat : null;
-            ApplyFilters();
-        }
+        if (_initializing || CategoryComboBox.SelectedItem is not ComboBoxItem item) return;
+        var page = ShowPageWithFilters(item.Tag as SysinternalsCategory?, _typeFilter, FilterBox.Text);
+        page.Loaded += (_, _) => page.CategoryComboBox.Focus(FocusState.Programmatic);
     }
 
     private void FilterBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (_initializing) return;
+        // TextChanged arrives after the Text assignment returns, so a search restored by Back would scroll to the top here.
+        if (_initializing || FilterBox.Text.Trim() == _appliedQuery) return;
         ApplyFilters();
+        ScrollTo(0);
     }
 
     private async void LaunchButton_Click(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            if (sender is FrameworkElement { Tag: ToolInfo tool })
-            {
-                var res = await App.Launcher.LaunchToolAsync(tool);
-                if (!res.Success) App.MainWindowInstance?.ShowToast(res.Message, InfoBarSeverity.Warning);
-            }
-        }
-        catch (Exception ex)
-        {
-            App.LogUiError("AllToolsPage.LaunchButton_Click", ex);
-            App.MainWindowInstance?.ShowToast("Failed to launch utility.", InfoBarSeverity.Warning);
-        }
+        if (sender is FrameworkElement { Tag: ToolInfo tool }) await LaunchAsync(tool, tool.LaunchesElevated);
     }
 
-    private async void LaunchAdminButton_Click(object sender, RoutedEventArgs e)
+    private async void LaunchOtherButton_Click(object sender, RoutedEventArgs e)
     {
+        if (sender is FrameworkElement { Tag: ToolInfo tool }) await LaunchAsync(tool, !tool.LaunchesElevated);
+    }
+
+    private static async Task LaunchAsync(ToolInfo tool, bool elevated)
+    {
+        string title = $"{tool.DisplayName} did not start";
         try
         {
-            if (sender is FrameworkElement { Tag: ToolInfo tool })
-            {
-                var res = await App.Launcher.LaunchToolAsync(tool, forceElevated: true);
-                if (!res.Success) App.MainWindowInstance?.ShowToast(res.Message, InfoBarSeverity.Warning);
-            }
+            var res = await App.Launcher.LaunchToolAsync(tool, elevated);
+            if (res.Success) return;
+            bool userDeclined = res.ErrorCode == "uac_cancelled";
+            App.MainWindowInstance?.ShowToast(res.Message, userDeclined ? InfoBarSeverity.Warning : InfoBarSeverity.Error, title);
         }
         catch (Exception ex)
         {
-            App.LogUiError("AllToolsPage.LaunchAdminButton_Click", ex);
-            App.MainWindowInstance?.ShowToast("Failed to launch utility as Administrator.", InfoBarSeverity.Warning);
+            App.LogUiError("AllToolsPage.LaunchAsync", ex);
+            App.MainWindowInstance?.ShowToast("Something went wrong while SysHub started the tool.", InfoBarSeverity.Error, title);
         }
     }
 
@@ -533,7 +654,7 @@ public sealed partial class AllToolsPage : Page
     {
         if (sender is FrameworkElement { Tag: ToolInfo tool })
         {
-            App.MainWindowInstance?.NavigateToTool(tool);
+            OpenDetails(tool);
         }
     }
 
@@ -550,20 +671,17 @@ public sealed partial class AllToolsPage : Page
             if (!ok)
             {
                 tool.IsPinned = previous;
-                App.MainWindowInstance?.ShowToast("Could not update pinned tools in SysHub Runner.", InfoBarSeverity.Warning);
+                App.MainWindowInstance?.ShowToast("Could not save your pinned tools.", InfoBarSeverity.Error, "Pin not changed");
                 return;
             }
 
-            App.MainWindowInstance?.ShowToast(
-                next ? $"Pinned {tool.DisplayName} to Quick Access." : $"Unpinned {tool.DisplayName}.",
-                InfoBarSeverity.Informational);
             if (_typeFilter == "pinned") ApplyFilters();
         }
         catch (Exception ex)
         {
             tool.IsPinned = previous;
             App.LogUiError("AllToolsPage.PinButton_Click", ex);
-            App.MainWindowInstance?.ShowToast("Could not update pinned tools in SysHub Runner.", InfoBarSeverity.Warning);
+            App.MainWindowInstance?.ShowToast("Could not save your pinned tools.", InfoBarSeverity.Error, "Pin not changed");
         }
     }
 }

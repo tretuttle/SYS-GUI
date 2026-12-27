@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using SysinternalsHub.Services;
@@ -14,6 +15,7 @@ public partial class App : Application
 {
     private const uint MB_OK = 0x00000000;
     private const uint MB_ICONERROR = 0x00000010;
+    private const string CouldNotStartMessage = "SysHub could not start. Reinstall it if this keeps happening.";
 
     public static RunnerClient Runner { get; private set; } = null!;
     public static SettingsService Settings { get; private set; } = null!;
@@ -40,15 +42,14 @@ public partial class App : Application
 
         if (string.IsNullOrWhiteSpace(cli.PipeName) && !cli.IsHeadlessDemo)
         {
-            TryRedirectToRunnerAndExit(rawArgs, noActivate);
+            await TryRedirectToRunnerAndExitAsync(rawArgs, noActivate);
             return;
         }
 
         if (string.IsNullOrWhiteSpace(cli.PipeName) || cli.RunnerPid is null)
         {
-            const string msg = "SysHub.UI.exe requires valid --pipe and --runner-pid arguments from SysHub.exe.";
-            LogUiError(msg);
-            ShowFatalDialogIfInteractive(msg, noActivate);
+            LogUiError("SysHub.UI.exe requires valid --pipe and --runner-pid arguments from SysHub.exe.");
+            await ShowFatalErrorIfInteractiveAsync(CouldNotStartMessage, noActivate);
             Exit();
             return;
         }
@@ -72,7 +73,7 @@ public partial class App : Application
             Runner.SetDispatcher(MainWindowInstance.DispatcherQueue);
 
             int permanentLossHandled = 0;
-            void HandlePermanentConnectionLoss()
+            async void HandlePermanentConnectionLoss()
             {
                 if (System.Threading.Interlocked.Exchange(ref permanentLossHandled, 1) != 0)
                 {
@@ -84,8 +85,8 @@ public partial class App : Application
                     return;
                 }
                 LogUiError($"Connection to SysHub Runner was lost permanently ({Runner.TerminalReason ?? "unknown"}).");
-                ShowFatalDialogIfInteractive(
-                    "SysHub lost its connection to the SysHub background service and must close.",
+                await ShowFatalErrorIfInteractiveAsync(
+                    "SysHub lost its connection and must close. Start SysHub again to continue.",
                     noActivate);
                 MainWindowInstance?.ForceCloseFromRunner();
             }
@@ -97,6 +98,7 @@ public partial class App : Application
                 return;
             }
 
+            MainWindowInstance.MaximizeIfSaved();
             if (noActivate)
             {
                 MainWindowInstance.ShowHeadlessBehindWindows();
@@ -119,8 +121,8 @@ public partial class App : Application
         catch (Exception ex)
         {
             LogUiError($"Startup IPC handshake failed: {ex}");
-            ShowFatalDialogIfInteractive(
-                $"SysHub could not connect to its background service:\n\n{ex.Message}",
+            await ShowFatalErrorIfInteractiveAsync(
+                "SysHub could not finish starting and must close. Start SysHub again.\n\nThe details are in %LOCALAPPDATA%\\SysHub\\ui-error.log.",
                 noActivate);
             try { Runner?.Dispose(); } catch { }
             Exit();
@@ -141,7 +143,7 @@ public partial class App : Application
         Inspector = new ProcessInspectorService(Runner, MonitorStore);
     }
 
-    private void TryRedirectToRunnerAndExit(string[] forwardArgs, bool noActivate)
+    private async Task TryRedirectToRunnerAndExitAsync(string[] forwardArgs, bool noActivate)
     {
         try
         {
@@ -161,15 +163,14 @@ public partial class App : Application
             }
             else
             {
-                string msg = $"SysHub.exe was not found next to SysHub.UI.exe ({runnerExe}).";
-                LogUiError(msg);
-                ShowFatalDialogIfInteractive(msg, noActivate);
+                LogUiError($"SysHub.exe was not found next to SysHub.UI.exe ({runnerExe}).");
+                await ShowFatalErrorIfInteractiveAsync("SysHub could not start because one of its files is missing. Reinstall SysHub.", noActivate);
             }
         }
         catch (Exception ex)
         {
             LogUiError($"Failed to redirect bare launch to SysHub.exe: {ex}");
-            ShowFatalDialogIfInteractive($"Failed to launch SysHub.exe:\n\n{ex.Message}", noActivate);
+            await ShowFatalErrorIfInteractiveAsync(CouldNotStartMessage, noActivate);
         }
         finally
         {
@@ -177,9 +178,10 @@ public partial class App : Application
         }
     }
 
-    private static void ShowFatalDialogIfInteractive(string message, bool noActivate)
+    private static async Task ShowFatalErrorIfInteractiveAsync(string message, bool noActivate)
     {
         if (noActivate) return;
+        if (MainWindowInstance is { } window && await window.TryShowFatalErrorAsync(message)) return;
         try
         {
             IntPtr owner = MainWindowInstance is not null

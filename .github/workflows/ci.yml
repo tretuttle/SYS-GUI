@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Every action here is GitHub-owned and pinned to a full commit SHA, because a tag can be moved to other code.
+# Dependabot updates the SHA and the version comment together.
+
+jobs:
+  runner:
+    name: Rust runner
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: native/syshub-runner
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust with clippy
+        run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+
+      - name: Clippy, default features
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Clippy, test-elevated-custom-dir
+        run: cargo clippy --locked --all-targets --features test-elevated-custom-dir -- -D warnings
+
+      # Hosted Windows runners are elevated, and an elevated SysHub.exe ignores the custom tools directory that
+      # these tests use and starts no unsigned program. The feature allows both. The separate target directory keeps
+      # that build out of target\release.
+      - name: Build the test binaries
+        run: cargo build --release --locked --features test-elevated-custom-dir --target-dir target\ci-test --example fake_tool --bin SysHub
+
+      - name: Rust tests
+        env:
+          SYSHUB_TEST_ALLOW_ELEVATED_CUSTOM_DIR: "1"
+          SYSHUB_TEST_TRAY: "1"
+        run: cargo test --release --locked --features test-elevated-custom-dir --target-dir target\ci-test --no-fail-fast -- --test-threads=1
+
+  client:
+    name: WinUI client
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install stable Rust with clippy
+        run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+
+      # Only downloaded packages are cached. Build output is not, so a stale binary cannot pass a staging assertion.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('SysinternalsHub.csproj', 'tests/SysinternalsHub.Tests/SysinternalsHub.Tests.csproj') }}
+
+      - name: C# tests
+        run: dotnet test tests\SysinternalsHub.Tests\SysinternalsHub.Tests.csproj
+
+      - name: Build both executables and check the staged payload
+        run: .\Scripts\Build-Release.ps1 -SkipInstaller -SkipTests
+
+      - name: Check that the Windows App SDK may be redistributed
+        run: .\.github\scripts\Assert-Redistributable.ps1
+
+      # Release builds exclude Services/HeadlessDemoRecorder.cs, so nothing else compiles it.
+      - name: Compile the headless capture configuration
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -prerelease -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          & $msbuild SysinternalsHub.csproj /restore /t:Build /p:Configuration=Release /p:Platform=x64 /p:EnableHeadlessCapture=true /m /nologo /v:minimal
+
+  installers:
+    name: Installers
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install stable Rust with clippy
+        run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-installers-${{ runner.os }}-${{ hashFiles('SysinternalsHub.csproj', 'Installer/**/*.wixproj') }}
+
+      - name: Build the installers
+        run: .\Scripts\Build-Release.ps1 -SkipTests
+
+      - name: Build previous-version installers for upgrade testing
+        run: .\.github\scripts\New-PreviousInstallers.ps1 -OutDir "$env:RUNNER_TEMP\prev-dist"
+
+      # The runner is a clean machine that is thrown away, so this is where both installers really run.
+      - name: Install, upgrade, repair, run, and remove SysHub with both installers
+        run: .\.github\scripts\Test-Installers.ps1 -PreviousDistDir "$env:RUNNER_TEMP\prev-dist"
+
+  docs:
+    name: Docs
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check links, anchors, and counts
+        run: pwsh Scripts/Test-Docs.ps1

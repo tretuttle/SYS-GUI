@@ -1,6 +1,6 @@
 -------------------------- MODULE PipeServerBuggy --------------------------
 (*
-  Formal model of native/syshub-runner/src/pipe.rs accept_loop at HEAD 7d151d0 (pre-fix).
+  Formal model of native/syshub-runner/src/pipe.rs accept_loop (pre-fix).
   Models the drop-before-create !connected path and best-effort post-accept create:
   when the last open server handle is dropped before CreateNamedPipeW creates a
   replacement, \Device\NamedPipe\<name> vanishes from the Windows kernel while
@@ -73,7 +73,7 @@ ConnectTransientFail ==
     /\ acceptPhase' = "AcceptFailed"
     /\ UNCHANGED <<running, pendingHandle, acceptHandle, activeClientHandles, clientSawFileNotFound>>
 
-(* BUG (7d151d0 pipe.rs:465-469): drops failed pipe BEFORE creating replacement *)
+(* Pre-fix bug: drops failed pipe BEFORE creating replacement *)
 DropFailedPipeBeforeCreate ==
     /\ running
     /\ acceptPhase = "AcceptFailed"

@@ -8,7 +8,6 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <NoWarn>$(NoWarn);CS8305</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -16,12 +15,12 @@
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.0.2" />
     <!-- Reference WinUI 3 managed projections for compile-time types (DispatcherQueue, ElementTheme,
-         TableViewSource, Visibility, Brush) while excluding MSIX/PRI build targets so pure `dotnet test`
+         Visibility, Brush) while excluding MSIX/PRI build targets so pure `dotnet test`
          runs headlessly in seconds without XAML compilation or window launches. -->
-    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.1-experimental" ExcludeAssets="build;buildTransitive;contentFiles" />
-    <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="2.7.1-experimental" ExcludeAssets="build;buildTransitive;contentFiles" />
-    <PackageReference Include="Microsoft.WindowsAppSDK.Base" Version="2.7.1-experimental" ExcludeAssets="build;buildTransitive;contentFiles" />
-    <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="2.7.1-experimental" ExcludeAssets="build;buildTransitive;contentFiles" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" ExcludeAssets="build;buildTransitive;contentFiles" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="2.7.2" ExcludeAssets="build;buildTransitive;contentFiles" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Base" Version="2.7.2" ExcludeAssets="build;buildTransitive;contentFiles" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="2.7.2" ExcludeAssets="build;buildTransitive;contentFiles" />
   </ItemGroup>
 
   <ItemGroup>
@@ -29,6 +28,7 @@
     <Compile Include="..\..\Models\SuiteInstallInfo.cs" Link="SUT\Models\SuiteInstallInfo.cs" />
     <Compile Include="..\..\Models\SysinternalsCategory.cs" Link="SUT\Models\SysinternalsCategory.cs" />
     <Compile Include="..\..\Models\ToolInfo.cs" Link="SUT\Models\ToolInfo.cs" />
+    <Compile Include="..\..\Services\LiveMonitorPresentation.cs" Link="SUT\Services\LiveMonitorPresentation.cs" />
     <Compile Include="..\..\Services\LocalPathSafety.cs" Link="SUT\Services\LocalPathSafety.cs" />
     <Compile Include="..\..\Services\NativeIconExtractor.cs" Link="SUT\Services\NativeIconExtractor.cs" />
     <Compile Include="..\..\Services\ProcessInspectorService.cs" Link="SUT\Services\ProcessInspectorService.cs" />

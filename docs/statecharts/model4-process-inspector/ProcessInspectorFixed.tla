@@ -1,51 +1,91 @@
 ----------------------- MODULE ProcessInspectorFixed -----------------------
 (*
   Guarded formal model of Services/ProcessInspectorService.cs and
-  native/syshub-runner/src/{core,inspect}.rs (Wave 6c).
+  native/syshub-runner/src/{core,inspect}.rs.
 
-  Models all concrete implemented behaviors:
+  Models the implemented ProcessInspectorService lifecycle:
   - Explicit shell ProcessInspectorState:
       Closed | Loading | Ready | AccessDenied | Exited | MissingTool | Error
-  - Lazy per-tab loading: Signature (with Overview), Dlls (lazy), Handles (lazy),
-    including per-facet CancelSignal job cancellation (core.rs active_inspect_sessions)
-    and tab-reply process_exited promotion (Ready -> Exited).
-  - Absorbing Exited within a session (Wave 6c Opus #7): once State == Exited for the
-    current session, late non-exit replies from that same session are ignored until
-    explicit retarget, close, or unload.
-  - Monotonic CurrentSessionId + (Pid, Gen) matching: stale replies after Close,
-    Retarget, LiveRowDisappeared, Kill, or OnHostUnloaded are unconditionally discarded.
-  - Server & UI monitor.kill guard: permitted ONLY in Ready for non-protected PIDs
-    (never {0, 4, runner_pid, ui_pid}, ancestor PIDs on End tree, or Exited),
-    with full kill failure outcomes (AccessDenied, MissingTool, Exited, Error).
+  - Separate overview vs signature check: InspectTargetAsync sends ["overview"]
+    first; on success, State becomes Ready immediately and LoadQueuedTabsAsync
+    starts the signature facet (tabSig) with its own loadId.
+  - Per-tab loadId (Queued before Ready, InFlight with loadId once Ready) and
+    captured-data tracking across Signature (tabSig), Dlls (tabDlls), and
+    Handles (tabHandles), including CancelTabLoad restoring earlier data or
+    settling to Cancelled.
+  - Tab loads and cancellations permitted while an End (kill) is in flight.
+  - KillTargetAsync sends one monitor.kill with the creation time that the first
+    reply gave. The runner opens the process, compares the creation time on that
+    handle, and ends it while it holds the handle, so Windows cannot give the PID
+    to another process between the check and the end (pidOwner, otherEnded).
+  - An answer that leaves the outcome open (tree_incomplete, timeout) starts one
+    ["overview"] re-check with a short limit (CheckRootAfterEndAsync).
+  - Recoverable kill failures (including protected_pid, not_confirmed, disconnect,
+    access_denied) keep State = Ready with ErrorCode.
+  - Absorbing Exited within a session and monotonic sessionId / loadId matching:
+    stale replies after Close, Retarget, LiveRowDisappeared, Kill, CancelTabLoad,
+    or OnHostUnloaded are unconditionally discarded.
 *)
 EXTENDS Naturals
 
 VARIABLES
-    shellState,        \* "Closed" | "Loading" | "Ready" | "AccessDenied" | "Exited" | "MissingTool" | "Error"
-    targetKind,        \* "None" | "User" | "Protected"
-    tabSig,            \* "Idle" | "Loading" | "Loaded"
-    tabDlls,           \* "Idle" | "Loading" | "Loaded"
-    tabHandles,        \* "Idle" | "Loading" | "Loaded"
-    killInFlight,      \* BOOLEAN: IsKillInFlight
-    exitedThisSession, \* BOOLEAN: shell reached Exited during current session (absorbing until retarget/close)
-    pipeConnected,     \* BOOLEAN: RunnerClient pipe connected
-    unloaded,          \* BOOLEAN: _unloaded (OnHostUnloaded)
-    staleReplyPending, \* BOOLEAN: cancelled, retargeted, or post-Exited same-session reply still on wire
-    staleApplied       \* BOOLEAN: ghost observer — MUST remain FALSE in all states
+    shellState,           \* "Closed" | "Loading" | "Ready" | "AccessDenied" | "Exited" | "MissingTool" | "Error"
+    targetKind,           \* "None" | "User" | "Protected"
+    tabSig,               \* "Idle" | "Loading" | "Loaded" | "Cancelled" | "Error"
+    tabDlls,              \* "Idle" | "Loading" | "Loaded" | "Cancelled" | "Error"
+    tabHandles,           \* "Idle" | "Loading" | "Loaded" | "Cancelled" | "Error"
+    sigLoad,              \* "None" | "Queued" | "InFlight" (TabSlot.LoadId state)
+    dllsLoad,             \* "None" | "Queued" | "InFlight"
+    handlesLoad,          \* "None" | "Queued" | "InFlight"
+    sigCaptured,          \* BOOLEAN: TabSlot._captured for Overview signature
+    dllsCaptured,         \* BOOLEAN: TabSlot._captured for Dlls
+    handlesCaptured,      \* BOOLEAN: TabSlot._captured for Handles
+    killPhase,            \* "None" | "Killing" | "Checking" (PendingEnd state)
+    liveRowGoneDuringKill,\* BOOLEAN: PendingEnd.StopCode set by telemetry while End in flight
+    pidOwner,             \* "Target" | "Nobody" | "Other": which process has the PID in Windows
+    otherEnded,           \* BOOLEAN: ghost observer, SysHub ended a process other than the opened one
+    exitedThisSession,    \* BOOLEAN: shell reached Exited during current session (absorbing until reset)
+    pipeConnected,        \* BOOLEAN: RunnerClient pipe connected
+    unloaded,             \* BOOLEAN: _unloaded (OnHostUnloaded)
+    staleReplyPending,    \* BOOLEAN: cancelled, retargeted, or post-Exited reply still on wire
+    staleApplied          \* BOOLEAN: ghost observer, MUST remain FALSE in all states
 
-vars == <<shellState, targetKind, tabSig, tabDlls, tabHandles, killInFlight,
-          exitedThisSession, pipeConnected, unloaded, staleReplyPending, staleApplied>>
+vars == <<shellState, targetKind, tabSig, tabDlls, tabHandles,
+          sigLoad, dllsLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+          killPhase, liveRowGoneDuringKill, pidOwner, otherEnded, exitedThisSession,
+          pipeConnected, unloaded, staleReplyPending, staleApplied>>
 
-HasInFlightInspect ==
-    shellState = "Loading" \/ tabDlls = "Loading" \/ tabHandles = "Loading"
+(* Windows gives a PID to one process at a time, and no two processes with one PID have the same creation time. *)
+CreationTimeMatches == pidOwner = "Target"
+
+KillInFlight == killPhase /= "None"
+
+HasInFlightRpc ==
+    shellState = "Loading"
+    \/ sigLoad = "InFlight"
+    \/ dllsLoad = "InFlight"
+    \/ handlesLoad = "InFlight"
+    \/ KillInFlight
+
+TabStates == {"Idle", "Loading", "Loaded", "Cancelled", "Error"}
+LoadStates == {"None", "Queued", "InFlight"}
 
 TypeOK ==
     /\ shellState \in {"Closed", "Loading", "Ready", "AccessDenied", "Exited", "MissingTool", "Error"}
     /\ targetKind \in {"None", "User", "Protected"}
-    /\ tabSig \in {"Idle", "Loading", "Loaded"}
-    /\ tabDlls \in {"Idle", "Loading", "Loaded"}
-    /\ tabHandles \in {"Idle", "Loading", "Loaded"}
-    /\ killInFlight \in BOOLEAN
+    /\ tabSig \in TabStates
+    /\ tabDlls \in TabStates
+    /\ tabHandles \in TabStates
+    /\ sigLoad \in LoadStates
+    /\ dllsLoad \in LoadStates
+    /\ handlesLoad \in LoadStates
+    /\ sigCaptured \in BOOLEAN
+    /\ dllsCaptured \in BOOLEAN
+    /\ handlesCaptured \in BOOLEAN
+    /\ killPhase \in {"None", "Killing", "Checking"}
+    /\ liveRowGoneDuringKill \in BOOLEAN
+    /\ pidOwner \in {"Target", "Nobody", "Other"}
+    /\ otherEnded \in BOOLEAN
     /\ exitedThisSession \in BOOLEAN
     /\ pipeConnected \in BOOLEAN
     /\ unloaded \in BOOLEAN
@@ -58,211 +98,506 @@ Init ==
     /\ tabSig = "Idle"
     /\ tabDlls = "Idle"
     /\ tabHandles = "Idle"
-    /\ killInFlight = FALSE
+    /\ sigLoad = "None"
+    /\ dllsLoad = "None"
+    /\ handlesLoad = "None"
+    /\ sigCaptured = FALSE
+    /\ dllsCaptured = FALSE
+    /\ handlesCaptured = FALSE
+    /\ killPhase = "None"
+    /\ liveRowGoneDuringKill = FALSE
+    /\ pidOwner = "Target"
+    /\ otherEnded = FALSE
     /\ exitedThisSession = FALSE
     /\ pipeConnected = TRUE
     /\ unloaded = FALSE
     /\ staleReplyPending = FALSE
     /\ staleApplied = FALSE
 
+(* Start InspectTargetAsync (Overview active): sends ["overview"] and queues tabSig (LoadId = null).
+   Allowed even while an End is in flight for a previous target (retarget). *)
 InspectUser ==
     /\ ~unloaded
     /\ pipeConnected
-    /\ ~killInFlight
     /\ ~(shellState = "Loading" /\ targetKind = "User")
-    /\ staleReplyPending' = (staleReplyPending \/ HasInFlightInspect)
+    /\ staleReplyPending' = (staleReplyPending \/ HasInFlightRpc)
     /\ shellState' = "Loading"
     /\ targetKind' = "User"
     /\ tabSig' = "Loading"
     /\ tabDlls' = "Idle"
     /\ tabHandles' = "Idle"
+    /\ sigLoad' = "Queued"
+    /\ dllsLoad' = "None"
+    /\ handlesLoad' = "None"
+    /\ sigCaptured' = FALSE
+    /\ dllsCaptured' = FALSE
+    /\ handlesCaptured' = FALSE
+    /\ killPhase' = "None"
+    /\ liveRowGoneDuringKill' = FALSE
     /\ exitedThisSession' = FALSE
-    /\ UNCHANGED <<killInFlight, pipeConnected, unloaded, staleApplied>>
+    /\ pidOwner' = "Target"
+    /\ UNCHANGED <<otherEnded, pipeConnected, unloaded, staleApplied>>
 
 InspectProtected ==
     /\ ~unloaded
     /\ pipeConnected
-    /\ ~killInFlight
     /\ ~(shellState = "Loading" /\ targetKind = "Protected")
-    /\ staleReplyPending' = (staleReplyPending \/ HasInFlightInspect)
+    /\ staleReplyPending' = (staleReplyPending \/ HasInFlightRpc)
     /\ shellState' = "Loading"
     /\ targetKind' = "Protected"
     /\ tabSig' = "Loading"
     /\ tabDlls' = "Idle"
     /\ tabHandles' = "Idle"
+    /\ sigLoad' = "Queued"
+    /\ dllsLoad' = "None"
+    /\ handlesLoad' = "None"
+    /\ sigCaptured' = FALSE
+    /\ dllsCaptured' = FALSE
+    /\ handlesCaptured' = FALSE
+    /\ killPhase' = "None"
+    /\ liveRowGoneDuringKill' = FALSE
     /\ exitedThisSession' = FALSE
-    /\ UNCHANGED <<killInFlight, pipeConnected, unloaded, staleApplied>>
+    /\ pidOwner' = "Target"
+    /\ UNCHANGED <<otherEnded, pipeConnected, unloaded, staleApplied>>
 
+(* ["overview"] succeeds: State becomes Ready immediately, and LoadQueuedTabsAsync
+   assigns a per-tab LoadId (InFlight) to every tab that was Queued. *)
 OverviewOk ==
     /\ shellState = "Loading"
     /\ ~exitedThisSession
     /\ pipeConnected
     /\ shellState' = "Ready"
-    /\ tabSig' = "Loaded"
-    /\ UNCHANGED <<targetKind, tabDlls, tabHandles, killInFlight, exitedThisSession,
+    /\ sigLoad' = IF sigLoad = "Queued" THEN "InFlight" ELSE sigLoad
+    /\ dllsLoad' = IF dllsLoad = "Queued" THEN "InFlight" ELSE dllsLoad
+    /\ handlesLoad' = IF handlesLoad = "Queued" THEN "InFlight" ELSE handlesLoad
+    /\ UNCHANGED <<pidOwner, otherEnded, targetKind, tabSig, tabDlls, tabHandles,
+                   sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
                    pipeConnected, unloaded, staleReplyPending, staleApplied>>
 
+(* ["overview"] ends the session in AccessDenied, Exited, MissingTool, or Error;
+   SettleBlockedTabs settles any Queued tabs. *)
 OverviewNonReady ==
     /\ shellState = "Loading"
     /\ pipeConnected
     /\ \E outcome \in {"AccessDenied", "Exited", "MissingTool", "Error"} :
         /\ shellState' = outcome
         /\ exitedThisSession' = (outcome = "Exited")
-    /\ tabSig' = "Loaded"
-    /\ UNCHANGED <<targetKind, tabDlls, tabHandles, killInFlight,
+    /\ tabSig' = IF tabSig = "Loading" THEN "Error" ELSE tabSig
+    /\ tabDlls' = IF tabDlls = "Loading" THEN "Error" ELSE tabDlls
+    /\ tabHandles' = IF tabHandles = "Loading" THEN "Error" ELSE tabHandles
+    /\ sigLoad' = "None"
+    /\ dllsLoad' = "None"
+    /\ handlesLoad' = "None"
+    /\ UNCHANGED <<pidOwner, otherEnded, targetKind, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill,
                    pipeConnected, unloaded, staleReplyPending, staleApplied>>
 
-VisitDllsTab ==
-    /\ shellState = "Ready"
-    /\ tabDlls = "Idle"
-    /\ ~killInFlight
+(* SelectTabAsync / EnsureTabLoadedAsync / Refresh:
+   Permitted in Loading (queues tab with LoadId = null) or Ready (assigns per-tab LoadId),
+   including while an End is in flight! *)
+LoadOrRefreshSig ==
+    /\ ~unloaded
     /\ pipeConnected
+    /\ shellState \in {"Loading", "Ready"}
+    /\ tabSig /= "Loading"
+    /\ tabSig' = "Loading"
+    /\ sigLoad' = IF shellState = "Loading" THEN "Queued" ELSE "InFlight"
+    /\ UNCHANGED <<pidOwner, otherEnded, shellState, targetKind, tabDlls, tabHandles,
+                   dllsLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
+                   pipeConnected, unloaded, staleReplyPending, staleApplied>>
+
+LoadOrRefreshDlls ==
+    /\ ~unloaded
+    /\ pipeConnected
+    /\ shellState \in {"Loading", "Ready"}
+    /\ tabDlls /= "Loading"
     /\ tabDlls' = "Loading"
-    /\ UNCHANGED <<shellState, targetKind, tabSig, tabHandles, killInFlight,
-                   exitedThisSession, pipeConnected, unloaded, staleReplyPending, staleApplied>>
+    /\ dllsLoad' = IF shellState = "Loading" THEN "Queued" ELSE "InFlight"
+    /\ UNCHANGED <<pidOwner, otherEnded, shellState, targetKind, tabSig, tabHandles,
+                   sigLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
+                   pipeConnected, unloaded, staleReplyPending, staleApplied>>
+
+LoadOrRefreshHandles ==
+    /\ ~unloaded
+    /\ pipeConnected
+    /\ shellState \in {"Loading", "Ready"}
+    /\ tabHandles /= "Loading"
+    /\ tabHandles' = "Loading"
+    /\ handlesLoad' = IF shellState = "Loading" THEN "Queued" ELSE "InFlight"
+    /\ UNCHANGED <<pidOwner, otherEnded, shellState, targetKind, tabSig, tabDlls,
+                   sigLoad, dllsLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
+                   pipeConnected, unloaded, staleReplyPending, staleApplied>>
+
+(* CancelTabLoad: drops per-tab LoadId (sending monitor.inspect.cancel if InFlight)
+   and settles to earlier captured data ("Loaded") if any, otherwise "Cancelled". *)
+CancelSigLoad ==
+    /\ tabSig = "Loading"
+    /\ staleReplyPending' = (staleReplyPending \/ sigLoad = "InFlight")
+    /\ sigLoad' = "None"
+    /\ tabSig' = IF sigCaptured THEN "Loaded" ELSE "Cancelled"
+    /\ UNCHANGED <<pidOwner, otherEnded, shellState, targetKind, tabDlls, tabHandles,
+                   dllsLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
+                   pipeConnected, unloaded, staleApplied>>
+
+CancelDllsLoad ==
+    /\ tabDlls = "Loading"
+    /\ staleReplyPending' = (staleReplyPending \/ dllsLoad = "InFlight")
+    /\ dllsLoad' = "None"
+    /\ tabDlls' = IF dllsCaptured THEN "Loaded" ELSE "Cancelled"
+    /\ UNCHANGED <<pidOwner, otherEnded, shellState, targetKind, tabSig, tabHandles,
+                   sigLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
+                   pipeConnected, unloaded, staleApplied>>
+
+CancelHandlesLoad ==
+    /\ tabHandles = "Loading"
+    /\ staleReplyPending' = (staleReplyPending \/ handlesLoad = "InFlight")
+    /\ handlesLoad' = "None"
+    /\ tabHandles' = IF handlesCaptured THEN "Loaded" ELSE "Cancelled"
+    /\ UNCHANGED <<pidOwner, otherEnded, shellState, targetKind, tabSig, tabDlls,
+                   sigLoad, dllsLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
+                   pipeConnected, unloaded, staleApplied>>
+
+(* Tab replies when slot.LoadId matches (InFlight) while Ready (even during End!) *)
+SigReplyOk ==
+    /\ shellState = "Ready"
+    /\ sigLoad = "InFlight"
+    /\ pipeConnected
+    /\ tabSig' = "Loaded"
+    /\ sigLoad' = "None"
+    /\ sigCaptured' = TRUE
+    /\ UNCHANGED <<pidOwner, otherEnded, shellState, targetKind, tabDlls, tabHandles,
+                   dllsLoad, handlesLoad, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
+                   pipeConnected, unloaded, staleReplyPending, staleApplied>>
+
+SigReplyFail ==
+    /\ shellState = "Ready"
+    /\ sigLoad = "InFlight"
+    /\ pipeConnected
+    /\ tabSig' = "Error"
+    /\ sigLoad' = "None"
+    /\ UNCHANGED <<pidOwner, otherEnded, shellState, targetKind, tabDlls, tabHandles,
+                   dllsLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
+                   pipeConnected, unloaded, staleReplyPending, staleApplied>>
 
 DllsReplyOk ==
     /\ shellState = "Ready"
-    /\ tabDlls = "Loading"
+    /\ dllsLoad = "InFlight"
     /\ pipeConnected
     /\ tabDlls' = "Loaded"
-    /\ UNCHANGED <<shellState, targetKind, tabSig, tabHandles, killInFlight,
-                   exitedThisSession, pipeConnected, unloaded, staleReplyPending, staleApplied>>
+    /\ dllsLoad' = "None"
+    /\ dllsCaptured' = TRUE
+    /\ UNCHANGED <<pidOwner, otherEnded, shellState, targetKind, tabSig, tabHandles,
+                   sigLoad, handlesLoad, sigCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
+                   pipeConnected, unloaded, staleReplyPending, staleApplied>>
 
-DllsReplyExited ==
+DllsReplyFail ==
     /\ shellState = "Ready"
-    /\ tabDlls = "Loading"
-    /\ ~killInFlight
+    /\ dllsLoad = "InFlight"
     /\ pipeConnected
-    /\ shellState' = "Exited"
-    /\ exitedThisSession' = TRUE
-    /\ tabDlls' = "Loaded"
-    /\ staleReplyPending' = (staleReplyPending \/ tabHandles = "Loading")
-    /\ tabHandles' = IF tabHandles = "Loading" THEN "Idle" ELSE tabHandles
-    /\ UNCHANGED <<targetKind, tabSig, killInFlight, pipeConnected, unloaded, staleApplied>>
-
-VisitHandlesTab ==
-    /\ shellState = "Ready"
-    /\ tabHandles = "Idle"
-    /\ ~killInFlight
-    /\ pipeConnected
-    /\ tabHandles' = "Loading"
-    /\ UNCHANGED <<shellState, targetKind, tabSig, tabDlls, killInFlight,
-                   exitedThisSession, pipeConnected, unloaded, staleReplyPending, staleApplied>>
+    /\ tabDlls' = "Error"
+    /\ dllsLoad' = "None"
+    /\ UNCHANGED <<pidOwner, otherEnded, shellState, targetKind, tabSig, tabHandles,
+                   sigLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
+                   pipeConnected, unloaded, staleReplyPending, staleApplied>>
 
 HandlesReplyOk ==
     /\ shellState = "Ready"
-    /\ tabHandles = "Loading"
+    /\ handlesLoad = "InFlight"
     /\ pipeConnected
     /\ tabHandles' = "Loaded"
-    /\ UNCHANGED <<shellState, targetKind, tabSig, tabDlls, killInFlight,
-                   exitedThisSession, pipeConnected, unloaded, staleReplyPending, staleApplied>>
+    /\ handlesLoad' = "None"
+    /\ handlesCaptured' = TRUE
+    /\ UNCHANGED <<pidOwner, otherEnded, shellState, targetKind, tabSig, tabDlls,
+                   sigLoad, dllsLoad, sigCaptured, dllsCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
+                   pipeConnected, unloaded, staleReplyPending, staleApplied>>
 
-HandlesReplyExited ==
+HandlesReplyFail ==
     /\ shellState = "Ready"
-    /\ tabHandles = "Loading"
-    /\ ~killInFlight
+    /\ handlesLoad = "InFlight"
     /\ pipeConnected
+    /\ tabHandles' = "Error"
+    /\ handlesLoad' = "None"
+    /\ UNCHANGED <<pidOwner, otherEnded, shellState, targetKind, tabSig, tabDlls,
+                   sigLoad, dllsLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
+                   pipeConnected, unloaded, staleReplyPending, staleApplied>>
+
+(* Any tab facet reply reports exited/pid_reused -> EndSession(Exited), cancelling
+   other in-flight tab loads and settling PendingEnd. *)
+TabReplyExited ==
+    /\ shellState = "Ready"
+    /\ pipeConnected
+    /\ (sigLoad = "InFlight" \/ dllsLoad = "InFlight" \/ handlesLoad = "InFlight")
+    /\ \E facet \in {"Sig", "Dlls", "Handles"} :
+        /\ (facet = "Sig" => sigLoad = "InFlight")
+        /\ (facet = "Dlls" => dllsLoad = "InFlight")
+        /\ (facet = "Handles" => handlesLoad = "InFlight")
+        /\ staleReplyPending' = (staleReplyPending
+               \/ (facet /= "Sig" /\ sigLoad = "InFlight")
+               \/ (facet /= "Dlls" /\ dllsLoad = "InFlight")
+               \/ (facet /= "Handles" /\ handlesLoad = "InFlight")
+               \/ KillInFlight)
     /\ shellState' = "Exited"
     /\ exitedThisSession' = TRUE
-    /\ tabHandles' = "Loaded"
-    /\ staleReplyPending' = (staleReplyPending \/ tabDlls = "Loading")
-    /\ tabDlls' = IF tabDlls = "Loading" THEN "Idle" ELSE tabDlls
-    /\ UNCHANGED <<targetKind, tabSig, killInFlight, pipeConnected, unloaded, staleApplied>>
+    /\ killPhase' = "None"
+    /\ liveRowGoneDuringKill' = FALSE
+    /\ tabSig' = IF sigLoad = "InFlight" THEN (IF sigCaptured THEN "Loaded" ELSE "Error") ELSE tabSig
+    /\ tabDlls' = IF dllsLoad = "InFlight" THEN (IF dllsCaptured THEN "Loaded" ELSE "Error") ELSE tabDlls
+    /\ tabHandles' = IF handlesLoad = "InFlight" THEN (IF handlesCaptured THEN "Loaded" ELSE "Error") ELSE tabHandles
+    /\ sigLoad' = "None"
+    /\ dllsLoad' = "None"
+    /\ handlesLoad' = "None"
+    /\ UNCHANGED <<pidOwner, otherEnded, targetKind, sigCaptured, dllsCaptured, handlesCaptured,
+                   pipeConnected, unloaded, staleApplied>>
 
+(* Live row disappears in telemetry:
+   - When not KillInFlight: immediately transitions Ready -> Exited and drops active tab loads.
+   - When KillInFlight: sets PendingEnd.StopCode, which settles an End whose outcome stays unclear. *)
 LiveRowDisappeared ==
     /\ shellState = "Ready"
-    /\ ~killInFlight
-    /\ shellState' = "Exited"
-    /\ exitedThisSession' = TRUE
-    /\ staleReplyPending' = (staleReplyPending \/ tabDlls = "Loading" \/ tabHandles = "Loading")
-    /\ tabDlls' = IF tabDlls = "Loading" THEN "Idle" ELSE tabDlls
-    /\ tabHandles' = IF tabHandles = "Loading" THEN "Idle" ELSE tabHandles
-    /\ UNCHANGED <<targetKind, tabSig, killInFlight, pipeConnected, unloaded, staleApplied>>
+    /\ IF KillInFlight THEN
+          /\ ~liveRowGoneDuringKill
+          /\ liveRowGoneDuringKill' = TRUE
+          /\ UNCHANGED <<shellState, exitedThisSession, tabSig, tabDlls, tabHandles,
+                         sigLoad, dllsLoad, handlesLoad, staleReplyPending>>
+       ELSE
+          /\ shellState' = "Exited"
+          /\ exitedThisSession' = TRUE
+          /\ staleReplyPending' = (staleReplyPending \/ sigLoad = "InFlight" \/ dllsLoad = "InFlight" \/ handlesLoad = "InFlight")
+          /\ tabSig' = IF sigLoad = "InFlight" THEN (IF sigCaptured THEN "Loaded" ELSE "Error") ELSE tabSig
+          /\ tabDlls' = IF dllsLoad = "InFlight" THEN (IF dllsCaptured THEN "Loaded" ELSE "Error") ELSE tabDlls
+          /\ tabHandles' = IF handlesLoad = "InFlight" THEN (IF handlesCaptured THEN "Loaded" ELSE "Error") ELSE tabHandles
+          /\ sigLoad' = "None"
+          /\ dllsLoad' = "None"
+          /\ handlesLoad' = "None"
+          /\ UNCHANGED liveRowGoneDuringKill
+    /\ UNCHANGED <<pidOwner, otherEnded, targetKind, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, pipeConnected, unloaded, staleApplied>>
 
-(* KillTargetAsync strictly guarded: ONLY Ready AND non-protected User PID with confirmed=true *)
+(* What Windows does on its own while the panel shows the process. *)
+TargetExits ==
+    /\ shellState = "Ready"
+    /\ pidOwner = "Target"
+    /\ pidOwner' = "Nobody"
+    /\ UNCHANGED <<shellState, targetKind, tabSig, tabDlls, tabHandles,
+                   sigLoad, dllsLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, otherEnded, exitedThisSession,
+                   pipeConnected, unloaded, staleReplyPending, staleApplied>>
+
+PidGoesToAnotherProcess ==
+    /\ shellState = "Ready"
+    /\ pidOwner = "Nobody"
+    /\ pidOwner' = "Other"
+    /\ UNCHANGED <<shellState, targetKind, tabSig, tabDlls, tabHandles,
+                   sigLoad, dllsLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, otherEnded, exitedThisSession,
+                   pipeConnected, unloaded, staleReplyPending, staleApplied>>
+
+(* KillTargetAsync: strictly guarded to Ready and unprotected User PID. It sends monitor.kill
+   with the creation time. Without a creation time it sends nothing and reports not_confirmed. *)
 StartKill ==
     /\ shellState = "Ready"
     /\ targetKind = "User"
-    /\ ~killInFlight
+    /\ killPhase = "None"
     /\ pipeConnected
-    /\ killInFlight' = TRUE
+    /\ killPhase' = "Killing"
+    /\ liveRowGoneDuringKill' = FALSE
     /\ UNCHANGED <<shellState, targetKind, tabSig, tabDlls, tabHandles,
+                   sigLoad, dllsLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   pidOwner, otherEnded,
                    exitedThisSession, pipeConnected, unloaded, staleReplyPending, staleApplied>>
 
-KillCompletes ==
-    /\ killInFlight
+(* The runner ends whatever has the PID, and only while its creation time matches -> Exited *)
+KillEndsProcess ==
+    /\ shellState = "Ready"
+    /\ killPhase = "Killing"
     /\ pipeConnected
-    /\ killInFlight' = FALSE
+    /\ CreationTimeMatches
+    /\ otherEnded' = (otherEnded \/ pidOwner = "Other")
+    /\ pidOwner' = "Nobody"
+    /\ killPhase' = "None"
+    /\ liveRowGoneDuringKill' = FALSE
     /\ shellState' = "Exited"
     /\ exitedThisSession' = TRUE
-    /\ staleReplyPending' = (staleReplyPending \/ tabDlls = "Loading" \/ tabHandles = "Loading")
-    /\ tabDlls' = IF tabDlls = "Loading" THEN "Idle" ELSE tabDlls
-    /\ tabHandles' = IF tabHandles = "Loading" THEN "Idle" ELSE tabHandles
-    /\ UNCHANGED <<targetKind, tabSig, pipeConnected, unloaded, staleApplied>>
+    /\ staleReplyPending' = (staleReplyPending \/ sigLoad = "InFlight" \/ dllsLoad = "InFlight" \/ handlesLoad = "InFlight")
+    /\ tabSig' = IF sigLoad = "InFlight" THEN (IF sigCaptured THEN "Loaded" ELSE "Error") ELSE tabSig
+    /\ tabDlls' = IF dllsLoad = "InFlight" THEN (IF dllsCaptured THEN "Loaded" ELSE "Error") ELSE tabDlls
+    /\ tabHandles' = IF handlesLoad = "InFlight" THEN (IF handlesCaptured THEN "Loaded" ELSE "Error") ELSE tabHandles
+    /\ sigLoad' = "None"
+    /\ dllsLoad' = "None"
+    /\ handlesLoad' = "None"
+    /\ UNCHANGED <<targetKind, sigCaptured, dllsCaptured, handlesCaptured,
+                   pipeConnected, unloaded, staleApplied>>
 
-(* Full kill failure outcomes: AccessDenied, MissingTool (pskill missing/EULA), Exited, or Error *)
-KillFails ==
-    /\ killInFlight
+(* process_exited or pid_reused from the runner: it ended nothing -> Exited *)
+KillFindsTargetGone ==
+    /\ shellState = "Ready"
+    /\ killPhase = "Killing"
     /\ pipeConnected
-    /\ killInFlight' = FALSE
-    /\ \E outcome \in {"AccessDenied", "MissingTool", "Exited", "Error"} :
-        /\ shellState' = outcome
-        /\ exitedThisSession' = (outcome = "Exited")
-    /\ staleReplyPending' = (staleReplyPending \/ tabDlls = "Loading" \/ tabHandles = "Loading")
-    /\ tabDlls' = IF tabDlls = "Loading" THEN "Idle" ELSE tabDlls
-    /\ tabHandles' = IF tabHandles = "Loading" THEN "Idle" ELSE tabHandles
-    /\ UNCHANGED <<targetKind, tabSig, pipeConnected, unloaded, staleApplied>>
+    /\ ~CreationTimeMatches
+    /\ killPhase' = "None"
+    /\ liveRowGoneDuringKill' = FALSE
+    /\ shellState' = "Exited"
+    /\ exitedThisSession' = TRUE
+    /\ staleReplyPending' = (staleReplyPending \/ sigLoad = "InFlight" \/ dllsLoad = "InFlight" \/ handlesLoad = "InFlight")
+    /\ tabSig' = IF sigLoad = "InFlight" THEN (IF sigCaptured THEN "Loaded" ELSE "Error") ELSE tabSig
+    /\ tabDlls' = IF dllsLoad = "InFlight" THEN (IF dllsCaptured THEN "Loaded" ELSE "Error") ELSE tabDlls
+    /\ tabHandles' = IF handlesLoad = "InFlight" THEN (IF handlesCaptured THEN "Loaded" ELSE "Error") ELSE tabHandles
+    /\ sigLoad' = "None"
+    /\ dllsLoad' = "None"
+    /\ handlesLoad' = "None"
+    /\ UNCHANGED <<targetKind, sigCaptured, dllsCaptured, handlesCaptured,
+                   pidOwner, otherEnded, pipeConnected, unloaded, staleApplied>>
 
+(* tree_incomplete or timeout: the runner may have ended the target. Unless telemetry already
+   saw it exit, CheckRootAfterEndAsync asks for ["overview"] once. *)
+KillOutcomeUnclear ==
+    /\ shellState = "Ready"
+    /\ killPhase = "Killing"
+    /\ pipeConnected
+    /\ ~liveRowGoneDuringKill
+    /\ killPhase' = "Checking"
+    /\ pidOwner' \in (IF CreationTimeMatches THEN {"Target", "Nobody"} ELSE {pidOwner})
+    /\ UNCHANGED <<shellState, targetKind, tabSig, tabDlls, tabHandles,
+                   sigLoad, dllsLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   liveRowGoneDuringKill, otherEnded, exitedThisSession,
+                   pipeConnected, unloaded, staleReplyPending, staleApplied>>
+
+(* The check, or telemetry during the request, says that the target is gone -> Exited *)
+KillCheckFindsTargetGone ==
+    /\ shellState = "Ready"
+    /\ \/ killPhase = "Checking" /\ pipeConnected /\ ~CreationTimeMatches
+       \/ killPhase = "Killing" /\ liveRowGoneDuringKill
+    /\ killPhase' = "None"
+    /\ liveRowGoneDuringKill' = FALSE
+    /\ shellState' = "Exited"
+    /\ exitedThisSession' = TRUE
+    /\ staleReplyPending' = (staleReplyPending \/ sigLoad = "InFlight" \/ dllsLoad = "InFlight" \/ handlesLoad = "InFlight")
+    /\ tabSig' = IF sigLoad = "InFlight" THEN (IF sigCaptured THEN "Loaded" ELSE "Error") ELSE tabSig
+    /\ tabDlls' = IF dllsLoad = "InFlight" THEN (IF dllsCaptured THEN "Loaded" ELSE "Error") ELSE tabDlls
+    /\ tabHandles' = IF handlesLoad = "InFlight" THEN (IF handlesCaptured THEN "Loaded" ELSE "Error") ELSE tabHandles
+    /\ sigLoad' = "None"
+    /\ dllsLoad' = "None"
+    /\ handlesLoad' = "None"
+    /\ UNCHANGED <<targetKind, sigCaptured, dllsCaptured, handlesCaptured,
+                   pidOwner, otherEnded, pipeConnected, unloaded, staleApplied>>
+
+(* The check says that the target still runs, or gets no answer in time: stays Ready with ErrorCode *)
+KillCheckLeavesReady ==
+    /\ shellState = "Ready"
+    /\ killPhase = "Checking"
+    /\ killPhase' = "None"
+    /\ liveRowGoneDuringKill' = FALSE
+    /\ UNCHANGED <<shellState, targetKind, tabSig, tabDlls, tabHandles,
+                   sigLoad, dllsLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   pidOwner, otherEnded, exitedThisSession,
+                   pipeConnected, unloaded, staleReplyPending, staleApplied>>
+
+(* monitor.kill fails while target still runs: stays Ready with ErrorCode;
+   if protected_pid, also marks targetKind = "Protected" (CanKill becomes FALSE). *)
+KillFailsStaysReady ==
+    /\ shellState = "Ready"
+    /\ killPhase = "Killing"
+    /\ pipeConnected
+    /\ killPhase' = "None"
+    /\ liveRowGoneDuringKill' = FALSE
+    /\ targetKind' \in {"User", "Protected"}
+    /\ UNCHANGED <<shellState, tabSig, tabDlls, tabHandles,
+                   sigLoad, dllsLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   pidOwner, otherEnded,
+                   exitedThisSession, pipeConnected, unloaded, staleReplyPending, staleApplied>>
+
+(* HandleRunnerDisconnected:
+   - Loading -> EndSession(Error, "disconnected")
+   - KillInFlight -> clears PendingEnd and sets ErrorCode = "disconnected", keeping State = Ready!
+   - Any tab with LoadId (InFlight) or Queued during Loading -> Error *)
 PipeDisconnects ==
     /\ pipeConnected
     /\ pipeConnected' = FALSE
-    /\ shellState' = IF shellState = "Loading" \/ killInFlight THEN "Error" ELSE shellState
-    /\ tabSig' = IF tabSig = "Loading" THEN "Loaded" ELSE tabSig
-    /\ tabDlls' = IF tabDlls = "Loading" THEN "Loaded" ELSE tabDlls
-    /\ tabHandles' = IF tabHandles = "Loading" THEN "Loaded" ELSE tabHandles
-    /\ killInFlight' = FALSE
+    /\ shellState' = IF shellState = "Loading" THEN "Error" ELSE shellState
+    /\ tabSig' = IF (shellState = "Loading" /\ tabSig = "Loading") \/ sigLoad = "InFlight" THEN "Error" ELSE tabSig
+    /\ tabDlls' = IF (shellState = "Loading" /\ tabDlls = "Loading") \/ dllsLoad = "InFlight" THEN "Error" ELSE tabDlls
+    /\ tabHandles' = IF (shellState = "Loading" /\ tabHandles = "Loading") \/ handlesLoad = "InFlight" THEN "Error" ELSE tabHandles
+    /\ sigLoad' = "None"
+    /\ dllsLoad' = "None"
+    /\ handlesLoad' = "None"
+    /\ killPhase' = "None"
+    /\ liveRowGoneDuringKill' = FALSE
     /\ staleReplyPending' = FALSE
-    /\ UNCHANGED <<targetKind, exitedThisSession, unloaded, staleApplied>>
+    /\ UNCHANGED <<pidOwner, otherEnded, targetKind, sigCaptured, dllsCaptured, handlesCaptured,
+                   exitedThisSession, unloaded, staleApplied>>
 
 PipeReconnects ==
     /\ ~pipeConnected
     /\ pipeConnected' = TRUE
-    /\ UNCHANGED <<shellState, targetKind, tabSig, tabDlls, tabHandles,
-                   killInFlight, exitedThisSession, unloaded, staleReplyPending, staleApplied>>
+    /\ UNCHANGED <<pidOwner, otherEnded, shellState, targetKind, tabSig, tabDlls, tabHandles,
+                   sigLoad, dllsLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
+                   unloaded, staleReplyPending, staleApplied>>
 
 ClosePanel ==
     /\ shellState /= "Closed"
     /\ ~unloaded
-    /\ staleReplyPending' = (staleReplyPending \/ HasInFlightInspect)
+    /\ staleReplyPending' = (staleReplyPending \/ HasInFlightRpc)
     /\ shellState' = "Closed"
     /\ targetKind' = "None"
     /\ tabSig' = "Idle"
     /\ tabDlls' = "Idle"
     /\ tabHandles' = "Idle"
-    /\ killInFlight' = FALSE
+    /\ sigLoad' = "None"
+    /\ dllsLoad' = "None"
+    /\ handlesLoad' = "None"
+    /\ sigCaptured' = FALSE
+    /\ dllsCaptured' = FALSE
+    /\ handlesCaptured' = FALSE
+    /\ killPhase' = "None"
+    /\ liveRowGoneDuringKill' = FALSE
     /\ exitedThisSession' = FALSE
-    /\ UNCHANGED <<pipeConnected, unloaded, staleApplied>>
+    /\ pidOwner' = "Target"
+    /\ UNCHANGED <<otherEnded, pipeConnected, unloaded, staleApplied>>
 
 UnloadPage ==
     /\ ~unloaded
-    /\ staleReplyPending' = (staleReplyPending \/ HasInFlightInspect)
+    /\ staleReplyPending' = (staleReplyPending \/ HasInFlightRpc)
     /\ unloaded' = TRUE
     /\ shellState' = "Closed"
     /\ targetKind' = "None"
     /\ tabSig' = "Idle"
     /\ tabDlls' = "Idle"
     /\ tabHandles' = "Idle"
-    /\ killInFlight' = FALSE
+    /\ sigLoad' = "None"
+    /\ dllsLoad' = "None"
+    /\ handlesLoad' = "None"
+    /\ sigCaptured' = FALSE
+    /\ dllsCaptured' = FALSE
+    /\ handlesCaptured' = FALSE
+    /\ killPhase' = "None"
+    /\ liveRowGoneDuringKill' = FALSE
     /\ exitedThisSession' = FALSE
-    /\ UNCHANGED <<pipeConnected, staleApplied>>
+    /\ pidOwner' = "Target"
+    /\ UNCHANGED <<otherEnded, pipeConnected, staleApplied>>
 
-(* GUARDED: both cross-session mismatches AND late same-session non-exit replies after Exited are dropped *)
+(* GUARDED: cross-session mismatches, cancelled tab LoadIds, orphaned Ends,
+   and late same-session replies after Exited are dropped. *)
 StaleReplyDropped ==
     /\ staleReplyPending
     /\ staleReplyPending' = FALSE
-    /\ UNCHANGED <<shellState, targetKind, tabSig, tabDlls, tabHandles,
-                   killInFlight, exitedThisSession, pipeConnected, unloaded, staleApplied>>
+    /\ UNCHANGED <<pidOwner, otherEnded, shellState, targetKind, tabSig, tabDlls, tabHandles,
+                   sigLoad, dllsLoad, handlesLoad, sigCaptured, dllsCaptured, handlesCaptured,
+                   killPhase, liveRowGoneDuringKill, exitedThisSession,
+                   pipeConnected, unloaded, staleApplied>>
 
 Done ==
     /\ unloaded
@@ -274,16 +609,29 @@ Next ==
     \/ InspectProtected
     \/ OverviewOk
     \/ OverviewNonReady
-    \/ VisitDllsTab
+    \/ LoadOrRefreshSig
+    \/ LoadOrRefreshDlls
+    \/ LoadOrRefreshHandles
+    \/ CancelSigLoad
+    \/ CancelDllsLoad
+    \/ CancelHandlesLoad
+    \/ SigReplyOk
+    \/ SigReplyFail
     \/ DllsReplyOk
-    \/ DllsReplyExited
-    \/ VisitHandlesTab
+    \/ DllsReplyFail
     \/ HandlesReplyOk
-    \/ HandlesReplyExited
+    \/ HandlesReplyFail
+    \/ TabReplyExited
     \/ LiveRowDisappeared
+    \/ TargetExits
+    \/ PidGoesToAnotherProcess
     \/ StartKill
-    \/ KillCompletes
-    \/ KillFails
+    \/ KillEndsProcess
+    \/ KillFindsTargetGone
+    \/ KillOutcomeUnclear
+    \/ KillCheckFindsTargetGone
+    \/ KillCheckLeavesReady
+    \/ KillFailsStaysReady
     \/ PipeDisconnects
     \/ PipeReconnects
     \/ ClosePanel
@@ -298,17 +646,35 @@ NoStaleReplyApplied ==
 
 ClosedHasNoActiveTabLoads ==
     (shellState = "Closed") =>
-        (tabSig = "Idle" /\ tabDlls = "Idle" /\ tabHandles = "Idle" /\ ~killInFlight)
+        (tabSig = "Idle" /\ tabDlls = "Idle" /\ tabHandles = "Idle"
+            /\ sigLoad = "None" /\ dllsLoad = "None" /\ handlesLoad = "None"
+            /\ ~KillInFlight)
 
 KillOnlyWhenReadyAndUnprotected ==
-    killInFlight => (shellState = "Ready" /\ targetKind = "User")
+    KillInFlight => (shellState = "Ready" /\ targetKind = "User")
+
+OnlyTheOpenedProcessIsEnded ==
+    ~otherEnded
 
 ExitedIsAbsorbingUntilReset ==
-    exitedThisSession => (shellState = "Exited" /\ ~killInFlight)
+    exitedThisSession => (shellState = "Exited" /\ ~KillInFlight)
+
+LoadIdMatchesTabState ==
+    /\ (sigLoad /= "None" <=> tabSig = "Loading")
+    /\ (dllsLoad /= "None" <=> tabDlls = "Loading")
+    /\ (handlesLoad /= "None" <=> tabHandles = "Loading")
+
+QueuedLoadOnlyWhileOverviewLoading ==
+    (sigLoad = "Queued" \/ dllsLoad = "Queued" \/ handlesLoad = "Queued") =>
+        (shellState = "Loading")
+
+InFlightLoadOnlyWhileReady ==
+    (sigLoad = "InFlight" \/ dllsLoad = "InFlight" \/ handlesLoad = "InFlight") =>
+        (shellState = "Ready")
 
 UnloadAlwaysQuiesces ==
     unloaded =>
         (shellState = "Closed" /\ tabSig = "Idle" /\ tabDlls = "Idle"
-            /\ tabHandles = "Idle" /\ ~killInFlight)
+            /\ tabHandles = "Idle" /\ ~KillInFlight)
 
 =============================================================================

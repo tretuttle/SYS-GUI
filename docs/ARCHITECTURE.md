@@ -1,212 +1,201 @@
-# SysHub Architecture
+# SysHub architecture
 
-SysHub uses a PowerToys-style two-process split that separates a resident Win32 native host (`SysHub.exe`) from an on-demand WinUI 3 client (`SysHub.UI.exe`). The repository and release installers bundle zero Microsoft Sysinternals binaries and zero Microsoft Sysinternals icons.
+SysHub is two processes. `SysHub.exe` is a native Win32 host written in Rust, and these documents call it the Runner. `SysHub.UI.exe` is a WinUI 3 client that the Runner starts when it needs a window. The split follows PowerToys: the process that can stay resident is small, and the UI framework is in memory only while a window is open.
 
-## Process Ownership Split
+SysHub launches the Sysinternals tools that are installed on the PC. The repository and the installers contain no Sysinternals binaries.
 
-| Concern | `SysHub.exe` (Native Rust Runner) | `SysHub.UI.exe` (WinUI 3 Frontend) |
+## Process ownership
+
+| Concern | `SysHub.exe` (Runner) | `SysHub.UI.exe` (client) |
 | --- | --- | --- |
-| Implementation | Rust 2024 (`native/syshub-runner`), `+crt-static`, LTO, `windows_subsystem = "windows"` | C# / .NET 10 (`SysinternalsHub.csproj`), WinUI 3 on `Windows App SDK 2.7.1-experimental` |
-| Binary size (`publish\win-x64`) | 1.21 MiB (`1,268,224` bytes), zero MSVC CRT DLL dependencies | 0.31 MiB apphost (`SysHub.UI.exe`) + 0.76 MiB (`SysHub.UI.dll`) |
-| Typical footprint | ~2.5 to 2.6 MiB private bytes idle in system tray | ~125 to 130 MiB private bytes while open; 0 MiB when closed to tray |
-| Lifecycle | Resident primary entry point; exits cleanly on Tray Exit, `WM_CLOSE`, `WM_ENDSESSION`, `app.quit`, or UI close when `minimizeToTray` is `false` | Spawned on demand by `SysHub.exe` with `--pipe` and `--runner-pid`; exits cleanly on close to tray; bare launches redirect to sibling `SysHub.exe` and exit |
-| Single instance | Owns `Local\SysHub.v1.<sid>.<medium\|high>[.<instance>]` mutex; secondary instances connect as `activator` and send `ui.open` (`instance.rs`) | Never owns single-instance state |
-| System tray | Hidden top-level Win32 window (`tray.rs`), `NOTIFYICON_VERSION_4`, up to 10 pinned tools, `TaskbarCreated` Explorer recovery | None |
-| State & settings | Single-threaded actor loop (`core.rs`); atomic `settings.json` persistence via `MoveFileExW` (`settings.rs`, with `SettingsLoadState::StartupReadBlocked` / `LegacyMigrationBlocked` fail-safe `autoAcceptEula = false` and non-destructive `.N.bad` quarantine) | Thin IPC proxy (`SettingsService.cs`) serializing `settings.patch` and `pin.set`; `HubSettings` exposes `[JsonIgnore]` typed `AppThemePreference` / `AppBackdropPreference` over wire JSON strings |
-| Discovery & catalog | Embedded 76-tool `catalog.json` (`catalog.rs`, validating `EXPECTED_CATALOG_SCHEMA_VERSION = 1`) and multi-tier Sysinternals Suite discovery (`discovery.rs`) | Thin IPC proxy (`SysinternalsDiscoveryService.cs`) mutating `ToolInfo` rows in place (`SettingsService` is single pin authority) |
-| IPC transport | Duplex overlapped Named Pipe server (`pipe.rs`), NDJSON v1 (`protocol.rs`) | Async `NamedPipeClientStream` client (`RunnerClient.cs`) with explicit `RunnerConnectionState`, pinned kernel `SafeProcessHandle` liveness checks (`IsTrackedProcessAlive`), monotonic connection epoch, wire-ordered `hello` dispatch, and reply-timeout isolation |
-| Tool execution | Nested Win32 Job Object supervision (`supervise.rs`) for hidden CLIs and per-session process inspection; per-call STA `ShellExecuteExW` (`launch.rs`) for detached GUIs, terminals, and allowlisted `shell.open` targets | Zero direct subprocess spawning for Sysinternals tools; delegates via `ToolLauncherService.cs` and `ProcessInspectorService.cs` |
-| Live Monitor & Inspector | Single-flight monitor thread (`monitor.rs`) invoking `psinfo`, `pslist`, `pslist -t`, and `tcpvcon`; off-thread Process Inspector (`inspect.rs`) invoking `sigcheck`, `Listdlls`, `handle`, and `pskill`; strict parsers (`parse.rs`, `inspect.rs`) and UTF-16LE/UTF-8/OEM+DBCS streaming decoder (`decode.rs`) | Presentation stores (`SysinternalsMonitorStore`, `ProcessInspectorService`) with 30-point history, `(Pid, Gen)` table rows, cycle-safe tree links, native WinUI vector `Canvas` charts, adaptive `Controls/ProcessInspectorPanel`, cached `LiveMonitorPage` (`NavigationCacheMode="Required"`), and lazily loaded `InkCanvas` scratchpad |
-| Icon extraction | Resolves Store `Resources\*.png` and bundled `Assets\CliIcons\*.png` paths | Off-UI-thread `NativeIconExtractor.cs` extracts 32-bit BGRA BMPs from local GUI EXEs into `%LOCALAPPDATA%\SysHub\icon-cache` when Store PNGs are absent |
-| Suite acquisition | Official WinGet install/upgrade runner (`acquire.rs`), also callable standalone as `SysHub.exe acquire` | Streams `acquire.output` into shared 64 KiB log buffer and displays completion toasts |
+| Implementation | Rust 2024 in `native/syshub-runner`, linked with a static C runtime | C# on .NET 10 and WinUI 3 (`SysinternalsHub.csproj`), Windows App SDK `2.7.2` |
+| Lifecycle | The entry point. Exits on tray **Exit**, `WM_CLOSE`, `WM_ENDSESSION`, or `app.quit`. Also exits when the user closes the window and `minimizeToTray` is `false`, which is the default. With `--no-tray`, it always exits when the window closes, and also when the client crashes or cannot start. | Started by the Runner with `--pipe` and `--runner-pid`. A direct launch starts the sibling `SysHub.exe` and exits. **Restart as administrator** in the Process Inspector starts an elevated `SysHub.exe` through a UAC prompt and then sends `app.quit`. |
+| Single instance | Owns the `Local\SysHub.v1.<sid>.<medium\|high>[.<instance>]` mutex. A second launch connects as `activator` and sends `ui.open` (`instance.rs`). | None |
+| System tray | A hidden top-level window (`tray.rs`) that lists up to 10 pinned tools and adds the icon again after Explorer restarts (`TaskbarCreated`). With `--no-tray`, the window has no icon. | None |
+| Settings | One actor thread (`core.rs`) owns `settings.json` and replaces the file atomically with `MoveFileExW` (`settings.rs`) | Sends `settings.patch` and `pin.set` (`SettingsService.cs`). Keeps the window position and size, and whether the user closed the welcome banner, in `%LOCALAPPDATA%\SysHub\ui-state.json` (`UiLocalStateStore`). A named instance uses the folder `SysHub-inst-<name>`. |
+| Discovery and catalog | Embedded catalog (`catalog.rs`) and Sysinternals Suite discovery (`discovery.rs`) | Displays the snapshot that the Runner sends. Checks a custom tools folder before it asks the Runner to save the folder (`SysinternalsDiscoveryService.cs`). |
+| IPC | Named pipe server (`pipe.rs`) with newline-delimited JSON (`protocol.rs`) | Pipe client with an explicit connection state (`RunnerClient.cs`) |
+| Tool execution | Runs hidden CLI tools in Win32 Job Objects (`supervise.rs`). Starts GUI tools, terminals, and links with `ShellExecuteExW` (`launch.rs`). | Starts no Sysinternals process. Sends requests through `ToolLauncherService.cs` and `ProcessInspectorService.cs`. |
+| Live Monitor | One sampler thread (`monitor.rs`), strict parsers (`parse.rs`), and an output decoder (`decode.rs`) | Rows, history, and charts (`SysinternalsMonitorStore`, `LiveMonitorPage`) |
+| Process Inspector | Runs `sigcheck`, `Listdlls`, `handle`, and `pskill`, and ends process trees, off the actor thread (`inspect.rs`) | Session state and panel (`ProcessInspectorService`, `ProcessInspectorPanel`) |
+| Suite installation | Runs `winget` (`acquire.rs`). Also available as `SysHub.exe acquire`. | Shows the output and the result |
 
-### Process Supervision and Teardown
+If the client process ends without closing its window normally, the Runner stops monitoring, cancels running CLI tools, and stays in the tray. With `--no-tray`, it quits instead.
 
-`Supervisor` (`native/syshub-runner/src/supervise.rs`) creates two independent Win32 Job Objects configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`:
+## Startup order
 
-- `cli_root`: Holds every hidden CLI process (`pslist`, `psinfo`, `tcpvcon`, inline `run.start` tools, `winget`, and Process Inspector CLIs). `spawn_hidden_child` passes only `[cli_root]` in `PROC_THREAD_ATTRIBUTE_JOB_LIST` with `CREATE_SUSPENDED` (plus a 50 ms cancel-aware retry on `0xC0070005`), then attaches a fresh per-run `run_job` via `AssignProcessToJobObject` before calling `ResumeThread`. When an external detached Microsoft Store GUI tool already owns the Desktop AppX container and `CreateProcessW` returns `0xC0070005` (`3221684229`), `spawn_hidden_child` falls back to a 1-attribute `ProcThreadAttrList` (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` only, no `JOB_LIST`) + `CREATE_SUSPENDED` gated by a per-`cli_root` `FallbackRegistry` (`shutting_down` + `in_flight` `Condvar` via RAII `FallbackSpawnGuard`), attaches a fresh per-run `KILL_ON_JOB_CLOSE` `run_job` via `AssignProcessToJobObject` before `ResumeThread`, and registers a `Weak<OwnedHandle>` in both `CancelSignal` and `Supervisor::terminate_all_cli()`. During shutdown, `Supervisor::terminate_all_cli()` sets `shutting_down = true`, waits for `in_flight == 0` before terminating fallback `run_job`s and `cli_root`, preserving external detached Store GUI processes while closing the `CREATE_SUSPENDED` shutdown orphan window completely.
-- Per-session Process Inspector cancellation (`monitor.inspect`): Each inspection facet (`sigcheck`, `Listdlls`, `handle`) runs off the actor and monitor threads inside a fresh per-facet nested `run_job` (under `[cli_root]` or the `0xC0070005` fallback), registered with the session's `CancelSignal` (`RegisteredRunJob`). Calling `monitor.inspect.cancel`, closing/retargeting the inspector, disconnecting the UI, or shutting down immediately invokes `TerminateJobObject` on every active child inspection tree without stalling Live Monitor polling.
-- `ui_job`: Holds only `SysHub.UI.exe`. If `SysHub.exe` terminates unexpectedly, Windows terminates `SysHub.UI.exe` automatically.
-- `SysHub.exe` never joins either job. Detached GUI utilities launched through `ShellExecuteExW` (such as Process Explorer, Process Monitor, TCPView, and `regjump`) survive Runner exit.
+The client needs longer to start than the Runner, so the Runner starts it first (`start_runner_actor` in `core.rs`):
 
-During normal shutdown (`core.rs`), the Runner executes five ordered steps:
+1. The Runner reads the settings and starts `SysHub.UI.exe`.
+2. It finds the Sysinternals tools, opens the pipe, creates the tray window, and starts the Live Monitor thread. The client retries until the pipe is open.
+3. It answers the client. In the background, it checks which tools may [start as administrator](SECURITY.md#which-programs-syshub-starts-as-administrator), and sends the catalog again with the results.
 
-1. Stop `MonitorEngine`, cancel all active inline runs, cancel all active `monitor.inspect` session jobs, and cancel any active `acquire`. (When `minimizeToTray` is `false` and the UI closes during an in-flight WinGet `acquire`, Runner sets `quit_after_acquire` and waits for `AcquireFinished` before starting shutdown.)
-2. Broadcast `app.quitting`, wait up to 3 seconds (`QUIT_UI_GRACE_PERIOD`) for `SysHub.UI.exe` to exit, and terminate `ui_job`.
-3. Terminate `cli_root` to reap any remaining hidden CLI children or grandchildren.
-4. Drain and flush queued control replies (up to 1.8 seconds) and shut down `PipeServer`.
-5. Remove the Win32 tray icon and unregister the tray window class.
+If step 2 takes more than 15 seconds, for example because the tools folder is on a server that does not answer, the Runner ends the client that waits and starts a new one after the step.
 
-## Sysinternals Discovery Flow
+## Process supervision and shutdown
 
-`discover_in_env` (`native/syshub-runner/src/discovery.rs`) resolves the user's locally installed Microsoft Sysinternals Suite without bundling any binaries.
+`Supervisor` (`supervise.rs`) creates two Job Objects. Both set `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so Windows ends their processes when the Runner ends for any reason.
 
-Before auto-discovery, unelevated instances check `settings.customToolsDirectory`. When set to a non-empty string, SysHub evaluates only that directory and never silently falls back to auto-detection if the folder is missing or contains zero matching executables. Elevated instances ignore `customToolsDirectory` (see [SECURITY.md](SECURITY.md)).
+- `cli_root` holds the hidden CLI processes: Live Monitor samplers, inline runs, `winget`, and Process Inspector tools.
+- `ui_job` holds `SysHub.UI.exe`.
 
-When no custom directory override applies, SysHub walks a 5-tier discovery waterfall and selects the first location that contains at least one executable matching `catalog.json` (`dir_has_catalog_tools`):
+The Runner joins neither job. GUI tools that it starts with `ShellExecuteExW` are outside both jobs and keep running after SysHub exits.
 
-```text
-Custom Directory Override (unelevated only, no silent fallback)
-  |
-  v (if empty or elevated)
-Tier 1: Microsoft Store MSIX via AppModel API
-        GetPackagesByPackageFamily("Microsoft.SysinternalsSuite_8wekyb3d8bbwe")
-        Sorted numerically by version descending; elevated requires <ProgramFiles>\WindowsApps\
-  |
-  v
-Tier 2: WindowsApps Directory Glob Fallback
-        <ProgramFiles>\WindowsApps\Microsoft.SysinternalsSuite_*
-        Sorted numerically by version descending; verified inside WindowsApps
-  |
-  v
-Tier 3: Official WinGet Portable Packages (Microsoft.Sysinternals.Suite*)
-        3a. Machine scope: <ProgramFiles>\WinGet\Packages (elevated and unelevated)
-        3b. User scope:    %LOCALAPPDATA%\Microsoft\WinGet\Packages (unelevated only)
-        Sorted by last-modified time descending
-  |
-  v
-Tier 4: Fixed Local Folders
-        4a. Admin roots: <ProgramFiles>\Sysinternals, <ProgramFiles(x86)>\Sysinternals (elevated and unelevated)
-        4b. User roots:  C:\Sysinternals, C:\SysinternalsSuite, C:\Tools\Sysinternals,
-                         %USERPROFILE%\Sysinternals (unelevated only)
-  |
-  v
-Tier 5: PATH Scan (unelevated only)
-        First PATH directory containing procexp[64].exe, pslist[64].exe, or procmon[64].exe
-```
+### How a hidden CLI process starts
 
-After selecting `install_root`, discovery populates the `DiscoverySnapshot`:
+1. `spawn_hidden_child` calls `CreateProcessW` with `CREATE_SUSPENDED`. The process is created inside `cli_root` through `PROC_THREAD_ATTRIBUTE_JOB_LIST`, and it can inherit three handles only: `NUL` as stdin, and the write ends of the stdout and stderr pipes.
+2. The Runner assigns the suspended process to a new Job Object for that run and registers the job with the run's `CancelSignal`.
+3. The Runner resumes the process.
 
-1. **Tools and resources directories**: Uses `<install_root>\Tools` when present, otherwise `<install_root>`. Store icons resolve from `<install_root>\Resources`.
-2. **Store manifest resolution**: For verified Store packages, parses `AppxManifest.xml` with `roxmltree`, resolving `RunUnpackaged.exe` wrappers to direct `Tools\<alias>` executables and preferring `*64.exe` siblings on x64.
-3. **Directory scan**: Scans `tools_dir` strictly against the `Catalog` ID allowlist, skipping `SysinternalsSuite.exe`, `RunUnpackaged.exe`, and ARM64 `*64a.exe` binaries, and preferring `*64.exe` over 32-bit siblings.
-4. **Presence check**: Sets `installInfo.isFound = (installed_count > 0)` so empty or manifest-only directories never report as installed.
-5. **Icon resolution waterfall**:
-   - Store unplated PNG in `Resources\` (`<stem>.altform-unplated.png`, direct manifest PNG, or `<id>-AppIcon.altform-unplated.png`).
-   - Extracted 32-bit BGRA BMP cached in `%LOCALAPPDATA%\SysHub\icon-cache` by `NativeIconExtractor` (for local GUI EXEs without Store PNGs).
-   - Original MIT-licensed Fluent 2 PNGs in `Assets\CliIcons\<id>.png` (for CLI tools).
-   - Segoe Fluent Icons `fallbackGlyph` from `catalog.json`.
+Cancelling a run terminates its job, which ends the tool and every process the tool started.
 
-## Embedded 76-Tool Catalog (`catalog.json`)
+Step 1 can fail with `0xC0070005` for a tool from the Microsoft Store package. This happens when a Store tool that runs outside `cli_root`, such as Process Explorer, already owns the package's shared container job. In that case the Runner creates the process without the job list and relies on the per-run job alone. If this attempt fails with the same code, the Runner waits 50 ms and tries once more. `FallbackSpawnGuard` tracks these processes so that shutdown can end them too.
 
-`native/syshub-runner/assets/catalog.json` (`schemaVersion: 1`) is embedded into `SysHub.exe` at compile time via `include_str!` and indexed once in `Catalog::global()` (`catalog.rs`) by case-insensitive tool ID. Startup asserts `RawCatalog::schema_version == EXPECTED_CATALOG_SCHEMA_VERSION` (`1`) so mismatched catalog schemas fail immediately.
+### Shutdown order
 
-- **76 total entries**: 26 GUI utilities and 50 CLI utilities.
-- **106 curated command presets** using portable Windows environment variables (`%SystemRoot%\System32\notepad.exe`, `%USERPROFILE%`, `%TEMP%`) expanded at launch time by `expand_env_vars` (`launch.rs`).
-- **30 tools** marked `requiresAdminRecommended: true`.
-- **1 tool** (`RDCMan`) marked `skipEula: true` because Remote Desktop Connection Manager does not accept `-accepteula`.
+When the Runner quits, `core.rs` does the following:
 
-| Category Key | Display Name | Tools |
+1. Stops Live Monitor, cancels inline runs and inspections, and broadcasts `app.quitting`.
+2. Waits up to 3 seconds for `SysHub.UI.exe` to exit.
+3. Cancels an active `winget` operation.
+4. Terminates `ui_job`.
+5. Waits up to 3 seconds for a fallback process that is still being created, then terminates the fallback CLI jobs and `cli_root`.
+6. Sends queued replies for up to 1.8 seconds, then closes the pipe server.
+7. Removes the tray icon.
+
+Closing the window during a `winget` operation is a special case. If `minimizeToTray` is `false` or the Runner was started with `--no-tray`, the Runner enters `RunnerShutdownState::QuitAfterAcquire`, lets the installation finish, and then quits. With `--no-tray`, the same happens when the client crashes.
+
+## Sysinternals discovery
+
+`discover_in_env` (`discovery.rs`) finds the installed Sysinternals Suite. An unelevated Runner checks `settings.customToolsDirectory` first. When that setting is not empty, it is the only folder SysHub uses, even if the folder is missing or contains no tools. An elevated Runner ignores the setting. [SECURITY.md](SECURITY.md) explains why.
+
+Without a custom folder, SysHub uses the first location in this list that contains at least one tool from the catalog:
+
+| Tier | Location | Elevated Runner |
+| ---: | --- | --- |
+| 1 | Microsoft Store package `Microsoft.SysinternalsSuite_8wekyb3d8bbwe`, found through the Windows package API, newest version first | Yes, if the package is under `<ProgramFiles>\WindowsApps` |
+| 2 | `<ProgramFiles>\WindowsApps\Microsoft.SysinternalsSuite_*`, newest version first | Yes |
+| 3 | WinGet portable package in `<ProgramFiles>\WinGet\Packages`, then in `%LOCALAPPDATA%\Microsoft\WinGet\Packages`, most recently modified first | The first folder only |
+| 4 | `<ProgramFiles>\Sysinternals`, `<ProgramFiles(x86)>\Sysinternals`, `C:\Sysinternals`, `C:\SysinternalsSuite`, `C:\Tools\Sysinternals`, `%USERPROFILE%\Sysinternals` | The two Program Files folders only |
+| 5 | The first `PATH` folder that contains `procexp.exe`, `pslist.exe`, `procmon.exe`, or the 64-bit version of one of them | No |
+
+After it selects a location, discovery builds the `DiscoverySnapshot`:
+
+1. It uses the `Tools` subfolder when that folder contains a catalog tool, and otherwise the location itself.
+2. For a Store package, it reads `AppxManifest.xml`. Entries that point to the `RunUnpackaged.exe` wrapper resolve to the executable in `Tools`. An entry that is not in the catalog appears with a generic description.
+3. It scans the folder for executables whose name matches a catalog ID. It prefers `*64.exe` and skips the ARM64 `*64a.exe` files.
+4. It sets `installInfo.isFound` only when at least one tool exists on disk.
+
+### Tool icons
+
+The icons of the GUI tools come from the user's own installation. The Runner looks for a PNG in the `Resources` folder of the Store package. For a GUI tool without one, `NativeIconExtractor` reads the icon from the local `.exe` and caches it in `%LOCALAPPDATA%\SysHub\icon-cache`. A tool without an icon shows a glyph.
+
+## Tool catalog
+
+`native/syshub-runner/assets/catalog.json` is compiled into `SysHub.exe` and describes 78 tools: 26 GUI tools and 52 CLI tools. The Runner refuses a catalog whose `schemaVersion` is not `1`.
+
+| Category key | Display name | Tools |
 | --- | --- | ---: |
-| `process` | Process Utilities | 12 |
+| `process` | Process Utilities | 13 |
 | `filedisk` | File & Disk Utilities | 17 |
 | `networking` | Networking Utilities | 10 |
 | `security` | Security Utilities | 12 |
 | `sysinfo` | System Information | 12 |
-| `misc` | Miscellaneous | 13 |
-| **Total** | | **76** |
+| `misc` | Miscellaneous | 14 |
 
-Each entry defines `id`, `displayName`, `isGui`, `skipEula`, `category`, `shortDescription`, `longDescription`, `howToUse`, `docsSlug` (mapping to `https://learn.microsoft.com/en-us/sysinternals/downloads/<docsSlug>`), `requiresAdminRecommended`, `fallbackGlyph`, and `presets` (`label`, `arguments`, `description`).
+- The catalog has 111 command presets. Preset arguments may contain environment variables such as `%SystemRoot%` and `%TEMP%`, which `expand_env_vars` (`launch.rs`) expands when the tool starts. An elevated Runner has [fewer variables and its own `%TEMP%`](SECURITY.md#environment-variables-of-an-elevated-runner).
+- 31 tools set `requiresAdminRecommended`.
+- `RDCMan` and `procmonc` set `skipEula`, because they do not accept `-accepteula`. Process Monitor CLI (`procmonc`) has `--accept-eula` instead.
 
-## Live Monitor Pipeline
+Each entry has these fields: `id`, `displayName`, `isGui`, `skipEula`, `category`, `shortDescription`, `longDescription`, `howToUse`, `docsSlug`, `requiresAdminRecommended`, `fallbackGlyph`, and `presets`. Each preset has a `label`, `arguments`, and a `description`. The documentation link for a tool is `https://learn.microsoft.com/en-us/sysinternals/downloads/<docsSlug>`.
 
-`MonitorEngine` (`native/syshub-runner/src/monitor.rs`) runs a single-flight background thread (`syshub-monitor`) that stays parked at 0% CPU whenever `mode` is `none` or `paused`. All sampler processes execute inside `cli_root` with hidden windows and `NUL` stdin.
+## Live Monitor
 
-```text
-Sysinternals CLI (inside cli_root)
-  |-- psinfo -nobanner                  (once per discovery config, 10 s timeout, UTF-16LE)
-  |-- pslist -nobanner                  (every tick, 5 s timeout)
-  |-- pslist -t -nobanner               (tick 0 and every 3rd tick, 5 s timeout)
-  |-- tcpvcon -a -n -c -nobanner        (Connections tab, 10 s timeout)
-  v
-decode.rs (UTF-16LE -> UTF-8 -> OEM/DBCS)
-  v
-parse.rs (strict ASCII durations, right-to-left column splits, endpoint count aggregation)
-  v
-ProcessMetricsState (PID 4 elapsed delta, Idle PID 0 CPU %, PID reuse gen counter, top-5 RAM)
-  v
-PipeServer latest-wins coalescing slots (monitor.processes / monitor.endpoints)
-  v
-SysinternalsMonitorStore (30-point rolling history, (Pid, Gen) table rows, cycle-safe tree)
+`MonitorEngine` (`monitor.rs`) runs one background thread. The thread waits on a condition variable, and uses no CPU, until a client selects a section. It takes one sample at a time. A sample can run more than one command.
+
+| Command | When it runs | Timeout |
+| --- | --- | ---: |
+| `psinfo -nobanner` | The first Processes sample, and again after a rescan or a change to `autoAcceptEula` | 10 s |
+| `pslist -nobanner` | Every Processes sample | 15 s |
+| `pslist -t -nobanner` | The first Processes sample, every third sample after it, and whenever no tree is cached | 15 s |
+| `tcpvcon -a -n -c -nobanner` | Every Connections sample | 10 s |
+
+The Runner adds `-accepteula` to these commands when `autoAcceptEula` is `true`.
+
+Some commands of a Processes sample run at the same time, so that the sample is ready sooner:
+
+- The first `psinfo` runs next to `pslist`. A retry after a failure runs alone, before `pslist`.
+- `pslist -t` first runs after `pslist`. If both together take 15 seconds or less, the later ones run next to `pslist`. If such a sample fails, `pslist -t` runs after `pslist` again until the configuration changes. A refresh while Live Monitor is paused always runs them one after the other.
+
+Output goes through `decode.rs`, which detects UTF-16LE, UTF-8, or the Windows OEM code page, and then through `parse.rs`. The Runner broadcasts the result as `monitor.processes` or `monitor.endpoints`. A client that reads slowly receives the newest sample, not a backlog.
+
+### Sampling rules
+
+- **Hardware.** The Runner accepts a `psinfo` result only when at least one field parses. After a failure it retries with a delay that grows from 30 to 300 seconds.
+- **CPU.** `pslist` reports cumulative CPU time, so a percentage needs two samples. The Runner measures the time between samples from the elapsed time of PID 4 (`System`). When that interval is missing or outside 0.15 to 30 seconds, CPU values are `null`. System CPU is one minus the share of processor time that the idle process used.
+- **Process identity.** Windows reuses process IDs. The Runner increments `gen` for a PID when the name changes, when the elapsed time drops by more than 0.5 seconds, or when the CPU time drops by more than 0.01 seconds. Clients identify a process by the pair of PID and `gen`.
+- **Endpoints.** `tcpvcon` does not print port numbers, so several endpoints can look the same. The Runner merges identical rows and reports the number in `count`. The raw totals stay in `totalRawRows`, `ipv4RawRows`, and `ipv6RawRows`.
+- **Cadence.** The Runner waits 2 seconds after each sample, or 5 seconds after a sample that took longer than one second. After a first Processes sample that succeeds within one second, it waits 400 ms, so the CPU chart starts early.
+- **Pause.** `monitor.refresh` takes one sample while Live Monitor is paused and does not resume polling. If that sample reports an error, the error stays visible.
+
+### Client rendering
+
+`LiveMonitorPage` stays in memory while the window is open. It subscribes when the user opens the page and unsubscribes when the user leaves it, so sampling stops in the background.
+
+The CPU and memory chart uses WinUI `Polyline` and `Polygon` shapes with 30 points of history. The five largest users of memory appear as bars.
+
+All tables use the `TableView` control of the package `WinUI.TableView`. `Controls/HubTable.cs` adds what every table in SysHub shares, such as sorting with the keyboard from a column heading.
+
+- **Processes.** `LiveMonitorPage` keeps the order itself. The default is private memory, largest first. When the user sorts by a column, the page cancels the sort of the table and uses its own. To change the order, it changes which process a row shows, so the table sees no move, and the scroll position stays. When a new sample arrives, it puts the rows back in order, but not more than once a second. A click on a row also holds the order for a second, so a double-click stays on the same process. A sample that arrives in that second updates the numbers, and the rows follow when the second is over. The table has no tree of its own, so for the tree view the page arranges the processes as lines with an indent and a button that opens or closes the branch.
+- **Connections.** `SysinternalsMonitorStore` inserts new rows in order of state, updates existing rows in place, and removes rows that ended. A row keeps its position when its value changes. When the user sorts by a column, the table sorts itself. While the connections are grouped by state, the table rebuilds its view when a row comes or goes. The page then restores the selected row and the focus.
+
+`pslist -t` output can contain parent links that form a loop after PID reuse. `ResolveAcyclicParent` drops a parent link that would create a loop or a chain deeper than 64.
+
+## Process Inspector
+
+The Process Inspector shows the signature, loaded DLLs, and open handles of one process, and it can end the process. Before it starts any tool, `classify_process` (`inspect.rs`) opens the process with `PROCESS_QUERY_LIMITED_INFORMATION` and classifies it as alive, exited, access denied, protected, or invalid.
+
+| Facet | Command | Timeout |
+| --- | --- | ---: |
+| Signature | `sigcheck.exe -nobanner [-accepteula] -q -c -utf8 "<copy of the file>"` | 15 s, and 15 s for the copy |
+| DLLs | `Listdlls.exe <pid> -nobanner [-accepteula]` | 30 s |
+| Handles | `handle.exe -a -g -v -p <pid> -nobanner [-accepteula]` | 60 s |
+| End process | `pskill.exe -nobanner [-accepteula] <pid>` | 15 s |
+| End tree | None. The Runner ends the processes itself. | None |
+
+- The overview loads first and shows the path and the command line that Windows reports. The open tab then loads its data, which is the signature for the **Overview** tab. DLLs and handles load when the user opens their tabs. A refresh loads the open tab again, and the other tabs when the user next opens them.
+- The Runner returns at most 4,000 handle rows. The total and the counts per handle type cover all handles.
+- `handle.exe` prints CSV without quotes, and a file name can look like a whole row. The parser counts a row only when it starts with the file name that Windows reports and the PID, or when the PID is in only one column and an account name with a backslash follows. Handle names may contain commas. If none of the printed rows qualifies, the result is `parse_error`.
+- `Listdlls.exe` prints the target's command line before its module table. The parser starts at the last table header, so a command line that imitates a header cannot add false rows to a table that `Listdlls.exe` prints. The parser also compares that header with the command line that Windows reported just before the tool started. If the header can come from the command line, or Windows reported no command line, the result is `parse_error`.
+- `sigcheck.exe` checks a path, not a process. Before the Runner starts it, `check_image_file` (`inspect.rs`) asks Windows whether the process runs the file at the image path. If Windows says that it runs another file, the facet fails and no tool starts. If Windows gives no answer, the result carries `runningFileNotConfirmed`. That is the case for an elevated process when the Runner is not elevated, for a protected process, for nearly every Store app, and for a process that ended while the Runner asked. If the Runner cannot open the file for reading, the facet fails. If it cannot open the file for the question, the facet fails too, unless Windows says that the user cannot change the file. The Runner then copies the file that it holds open and gives `sigcheck.exe` the copy, so that no program can put another file at the path in the meantime. [SECURITY.md](SECURITY.md#signature-of-an-inspected-process) describes the copy. A row of `sigcheck.exe` counts only when it names the copy. Any other row gives `parse_error`.
+- Closing the panel, selecting another process, or losing the connection cancels the running tool. The user can also cancel the load of DLLs or handles. A request to end the process is not cancelled.
+- The panel can copy each command. Ending a process requires a confirmation. The request carries the time at which Windows created the process, and the Runner ends the process only if that time still matches. [SECURITY.md](SECURITY.md#ending-a-process) describes this check and lists the processes that SysHub refuses to end.
+
+## Payload size
+
+The umbrella package `Microsoft.WindowsAppSDK` brings in AI, machine learning, search, and widget components that SysHub does not use. `SysinternalsHub.csproj` references `Microsoft.WindowsAppSDK.WinUI` and `Microsoft.WindowsAppSDK.Runtime` directly and excludes these packages with `ExcludeAssets="all"`:
+
+- `Microsoft.WindowsAppSDK`, which CommunityToolkit and Win2D would otherwise bring in at an older version
+- `Microsoft.WindowsAppSDK.AI`
+- `Microsoft.WindowsAppSDK.ML`
+- `Microsoft.Windows.AI.MachineLearning`
+- `Microsoft.WindowsAppSDK.Search`
+- `Microsoft.WindowsAppSDK.Widgets`
+- `Microsoft.WindowsAppSDK.DWrite`
+
+`Scripts/Build-Release.ps1` leaves out `*.pdb` and `*.xml` files. It fails the build if `onnxruntime.dll`, `DirectML.dll`, a `.pdb` file, or a test-only Runner feature reaches `publish\win-x64`.
+
+To measure the staged payload and the memory of a running instance:
+
+```powershell
+Get-ChildItem publish\win-x64 -Recurse -File | Measure-Object Length -Sum
+Get-Process SysHub, SysHub.UI | Select-Object Name, Id, PrivateMemorySize64
 ```
 
-### Sampler Rules and Metrics Invariants
+## Related documents
 
-- **Hardware info (`psinfo`)**: Runs once when entering `Processes` mode (per discovery config version). `decode_bytes` detects UTF-16LE without BOM; `parse_psinfo` extracts physical memory (`KB`, `MB`, `GB`, `TB`), logical core count, and processor model. Latches only after parsing at least one field, with exponential retry backoff (30 s up to 300 s) on failure. Cached in `HelloReply.hardware` and broadcast via `monitor.hardware`.
-- **Process stats (`pslist`)**: Parsed right-to-left so process names containing spaces remain intact. Sample wall interval is computed strictly from PID 4 (`System`) elapsed time delta; if PID 4 is missing or the delta falls outside `0.15s..=30.0s`, CPU percentages emit as `null`. System CPU % derives from `1.0 - (delta_idle_cpu / (pid4_delta * logical_cores))`.
-- **Process tree (`pslist -t`)**: Runs sequentially after `pslist` on tick 0 and every 3rd tick (or when the tree cache is empty). Skipped if `pslist` returns 0 parseable rows. Supplies `parentPid`, `depth` (`leading_spaces / 2`), and `workingSetKb`.
-- **PID reuse tracking (`gen`)**: `ProcessMetricsState` compares each PID against its previous baseline. If the process name changes, elapsed time drops by more than 0.5 s, or CPU time drops by more than 0.01 s, `gen` increments and CPU % plus cached working set reset to `null` until fresh samples arrive. `SysinternalsMonitorStore` keys table rows by `(Pid, Gen)` and runs `ResolveAcyclicParent` (max depth 64) to break any cycles.
-- **Network endpoints (`tcpvcon -a -n -c`)**: Accepts `TCP`, `UDP`, `TCPV6`, and `UDPV6`. Parses `Protocol` from the left and the last four fields (`PID`, `State`, `LocalAddress`, `RemoteAddress`) from the right so commas inside process names never corrupt columns. Because `tcpvcon` omits port numbers, identical `(protocol, processName, pid, state, localAddress, remoteAddress)` rows aggregate under `count`, while `totalRawRows`, `ipv4RawRows`, and `ipv6RawRows` preserve raw totals.
-- **Adaptive cadence and on-demand refresh**:
-  - Default polling interval: 2 seconds (`NORMAL_INTERVAL`).
-  - Backoff interval: 5 seconds (`BACKOFF_INTERVAL`) whenever a sample takes longer than 1000 ms (`SLOW_SAMPLE_THRESHOLD_MS`).
-  - Initial follow-up: 400 ms (`QUICK_FOLLOWUP_DELAY`) after the first successful `Processes` sample so delta-based CPU charts populate without fabricated seed points.
-  - Paused refresh: `monitor.refresh` executes a single sample while paused without resuming continuous polling, preserves error/missing-tool/EULA status banners if that sample fails, and re-emits `paused` if it succeeds.
-  - Section-scoped status routing (`M5`): `monitor.status` carries an optional `section` (`"processes"` or `"connections"`) so UI error banners route deterministically even while switching tabs.
-
-### Zero-Leak Native Vector Charts and Cached Page Lifecycle
-
-`Views/LiveMonitorPage.xaml` replaces the experimental `Windows App SDK 2.7.1-experimental` `Charts.Chart` widgets (which snapshotted `ItemsSource` without observing `ObservableCollection` updates and leaked native resources across page reloads) with native WinUI visuals and cached page reuse:
-
-- **Native vector charts**: `TelemetryPlotCanvas` draws CPU % and Private Memory % using a gradient `Polygon` and dual `Polyline` elements whose `PointCollection` instances mutate in place on every tick, `SizeChanged`, and `ActualThemeChanged` (zero per-tick collection allocation and zero Dark-hex flash). `TopMemoryBarsPanel` updates five pre-allocated horizontal bar slots, skipping layout work when values and width are unchanged.
-- **Cached page and lazy Scratchpad**: `LiveMonitorPage` sets `NavigationCacheMode="Required"` so a single page and `TableView` instance persist across navigations, while `OnNavigatedTo` and `OnNavigatedFrom` call `Attach()` and `Detach()` (guarded by `_isActive` across `await` boundaries) so Runner polling stops at 0% CPU when the user leaves the page. `ScratchpadHostGrid` (`InkCanvas` and `InkToolbar`) uses `x:Load="False"` and materializes only on the first visit to the Scratchpad tab.
-- **Deliberate `IsLiveShaping = false` tradeoff and per-tick allocation hygiene**: `SysinternalsMonitorStore.EnsureTableSourcesInitialized()` keeps `IsLiveShaping = false` on both `ProcessTableSource` and `ConnectionsTableSource` and omits default `TableViewSource.Sort(...)` calls so default live views stay on `TableViewSource`'s O(1) incremental `OnVectorChanged` path instead of triggering `Microsoft.UI.Xaml.Controls.Tabular.dll` `Rebuild()` / `Clear()` / `CollectionChange.Reset` native leaks on every 2 s tick and every `Add`/`RemoveAt`. Toggling `Tree` off or jumping `Connections -> Inspect` in `LiveMonitorPage.ApplyProcessTreeMode` calls only `ClearParentBy()` and never re-arms `Sort("PrivateKb", Descending)`. Instead, `SysinternalsMonitorStore` maintains initial Private-descending / State-ascending order directly in C# (`Processes`: `PrivateKb` descending, `Name` ascending, `Pid` ascending, `Generation` ascending; `Connections`: `State` ascending, `ProcessName` ascending, `Pid` ascending, `Key` ascending) via batch-sorted initial loads, `RemoveAt` for exits, in-place `(Pid, Gen)` / key updates, and sorted `Insert` for new rows (emitting strictly `Add`/`Remove` `CollectionChanged` actions, never `Reset` or `Move`). Tradeoff: existing rows update their values in place without automatically re-sorting mid-stream unless the user explicitly clicks a column header to activate on-demand `TableView` sorting (interactive header sort, `Filter`, `ParentBy`, and `GroupBy` remain available on demand). `LiveProcessRow` caches formatted strings (`PrivateText`, `WorkingSetText`, `CpuText`), both row types reuse static cached `PropertyChangedEventArgs` across all 16 process and 7 connection properties, scratch buffers clear at end of tick, and `LiveMonitorPage` updates a single persistent `_liveStatsToolTip` only when summary text changes.
-
-### Inline Process Inspector (`inspect.rs` and `Controls/ProcessInspectorPanel`)
-
-Users can inspect any process directly from Live Monitor (`Processes` toolbar `Inspect` button, per-row `Inspect` button, row double-tap/Enter, or jumping from a `Connections` row) without leaving the window:
-
-- **Preflight classification (`classify_process`)**: Before spawning any CLI, `inspect.rs` calls `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, `GetExitCodeProcess`, and `QueryFullProcessImageNameW` to classify the target PID as `Alive`, `Exited`, `AccessDenied`, `Invalid` (`PID 0`), or `Protected` (`{4, runner_pid, ui_pid}`).
-- **Four Sysinternals CLI facets** (each spawned with `[cli_root]` + `CREATE_SUSPENDED` + a fresh per-facet nested `run_job`, or the `0xC0070005` `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`-only fallback `run_job`, tracked by `CancelSignal` and `Supervisor::terminate_all_cli`):
-  - `sigcheck.exe -nobanner [-accepteula] -q -c -utf8 "<imagePath>"` (15 s timeout): UTF-8 CSV signature, publisher, company, product/file version, and machine type (handles exit-1 unsigned rows cleanly).
-  - `Listdlls.exe <pid> -nobanner [-accepteula]` (30 s timeout): Loaded module table (`Base`, `Size`, `Path`) matched from the last exact `Base Size Path` header via `rposition` (blocking command-line DLL row injection) and full multi-line `Command line:`; detects exit-0 `Access is denied` and re-verifies `classify_process` on `"No matching processes were found."` so live processes report `access_denied` rather than `exited`.
-  - `handle.exe -a -g -v -p <pid> -nobanner [-accepteula]` (60 s timeout): Unquoted CSV handle inventory parsed with strict ASCII hex validation, hard-capped at `MAX_HANDLE_ROWS = 4000`, with per-type counts (`typeCounts`) and live re-classification on exit-1 `No matching handles found`.
-  - `pskill.exe [-t] -nobanner [-accepteula] <pid>` (15 s timeout): Local numeric PID termination for `End process` and `End tree`.
-- **Adaptive UI and state machine (`ProcessInspectorService` / `Controls/ProcessInspectorPanel`)**:
-  - `ProcessesHostGrid` docks the panel as a `420 px` side drawer when `Width >= 1000` and stacks it in a bottom row below `1000 px`.
-  - Loads `overview` + `signature` on open; loads `DLLs` and `Handles` lazily when the user switches to those tabs.
-  - Provides a `Copy CLI` flyout exposing the exact Sysinternals commands Runner executes, `Esc` to close, and `End process` / `End tree` gated behind explicit `ContentDialog` confirmation.
-  - `ProcessInspectorService` enforces monotonic `CurrentSessionId` staleness checks, sends `monitor.inspect.cancel` on close/retarget/unload, and transitions `Ready` -> `Exited` automatically when the inspected `(Pid, Gen)` disappears from live telemetry.
-
-## Payload Dieting Summary
-
-Self-contained WinUI 3 apps built against the umbrella `Microsoft.WindowsAppSDK` package normally pull in AI, Machine Learning, ONNX Runtime, DirectML, Search, and Widgets binaries. SysHub avoids that payload bloat in `SysinternalsHub.csproj` and verifies it during staging in `Scripts/Build-Release.ps1`:
-
-- Direct package references only: `Microsoft.WindowsAppSDK.WinUI` (`2.7.1-experimental`) and `Microsoft.WindowsAppSDK.Runtime` (`2.7.1-experimental`).
-- Explicit transitive exclusions (`ExcludeAssets="all"`):
-  - `Microsoft.WindowsAppSDK` (`2.7.1-experimental`, overrides transitive `1.6.x` references from CommunityToolkit and Win2D)
-  - `Microsoft.WindowsAppSDK.AI` (`2.7.1-experimental`)
-  - `Microsoft.WindowsAppSDK.ML` (`2.7.1-experimental`)
-  - `Microsoft.Windows.AI.MachineLearning` (`2.6.74-rc`)
-  - `Microsoft.WindowsAppSDK.Search` (`2.7.1-experimental`)
-  - `Microsoft.WindowsAppSDK.Widgets` (`2.7.1-experimental`)
-  - `Microsoft.WindowsAppSDK.DWrite` (`2.7.1-experimental`)
-- Staging hygiene (`Scripts/Build-Release.ps1`):
-  - Excludes `*.pdb` and `*.xml` via `robocopy /MIR /XF '*.pdb' '*.xml'`.
-  - Fails the build if `onnxruntime.dll`, `DirectML.dll`, `*.pdb`, `docs\`, stale `SysHub.dll`/`SysHub.pri`, or test-only Runner symbols appear in `publish\win-x64`.
-
-### Measured `publish\win-x64` Footprint
-
-- **Total staged payload**: **184.97 MiB** (`193,956,621` bytes across **532 files**).
-- **SysHub binaries**: `SysHub.exe` (1.21 MiB), `SysHub.UI.exe` (0.31 MiB), `SysHub.UI.dll` (0.76 MiB).
-- **Largest runtime components**:
-
-| File | Size (MiB) |
-| --- | ---: |
-| `Microsoft.Windows.SDK.NET.dll` | 25.00 |
-| `System.Private.CoreLib.dll` | 15.29 |
-| `Microsoft.ui.xaml.dll` | 14.51 |
-| `Microsoft.WinUI.dll` | 7.91 |
-| `System.Private.Xml.dll` | 7.43 |
-| `Microsoft.UI.Xaml.Controls.dll` | 7.21 |
-| `coreclr.dll` | 4.40 |
-| `System.Linq.Expressions.dll` | 3.47 |
-| `dwmcorei.dll` | 3.27 |
-| `WinUIEdit.dll` | 3.21 |
-
-## Related Documents
-
-- [IPC_PROTOCOL.md](IPC_PROTOCOL.md): Named Pipe NDJSON v1 protocol, methods, events, and error codes.
-- [SECURITY.md](SECURITY.md): Threat model, kernel ACLs, privilege boundaries, and EULA enforcement.
-- [STATE_MACHINES.md](STATE_MACHINES.md): Formal state-machine inventory and TLC-verified lifecycle models (with curated `.tla`, `.cfg`, and `.view.mjs` sources under [docs/statecharts/](statecharts/)).
-- [TESTING_AND_DEMOS.md](TESTING_AND_DEMOS.md): Rust and C# test suites, isolated runs, and headless capture.
+- [IPC_PROTOCOL.md](IPC_PROTOCOL.md) describes the pipe, the methods, the events, and the error codes.
+- [SECURITY.md](SECURITY.md) describes the threat model and the privilege boundaries.
+- [STATE_MACHINES.md](STATE_MACHINES.md) lists the state machines and the TLA+ results. The specifications are in [statecharts](statecharts/).
+- [TESTING_AND_DEMOS.md](TESTING_AND_DEMOS.md) explains how to run the tests and capture demos.
+- [FAQ.md](FAQ.md) answers questions about installation, elevation, and removal.

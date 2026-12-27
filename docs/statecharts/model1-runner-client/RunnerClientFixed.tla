@@ -1,16 +1,17 @@
 ------------------------- MODULE RunnerClientFixed -------------------------
 (*
-  Formal model of the FIXED Services/RunnerClient.cs connection lifecycle (Wave 6c).
+  Formal model of Services/RunnerClient.cs connection lifecycle.
   Models:
   - Explicit RunnerConnectionState enum:
       Disconnected | InitialConnecting | Connected | Reconnecting | Terminated
-  - Private handshake pipe (_handshakePipe) vs published app pipe (_pipe, C3):
-    _pipe is published ONLY on transition to Connected.
-  - Reply-timeout isolation (C5): a post-write reply timeout fails only that RPC
-    without tearing down the healthy pipe; aborted mid-write (C7) aborts the pipe.
-  - Stale-reader epoch guard (C1): a reader with pipeId /= _activePipeId NEVER sets
+  - Private handshake pipe (_handshakePipe) vs published app pipe (_pipe):
+    on initial connect _pipe is published only after hello succeeds; on reconnect
+    it is published only after hello, ui.ready, and monitor.set replay succeed.
+  - Reply-timeout isolation: a post-write reply timeout fails only that RPC
+    without tearing down the healthy pipe; an aborted partial write aborts the pipe.
+  - Stale-reader epoch guard: a reader with pipeId /= _activePipeId NEVER sets
     _reconnectNeeded, and transitioning to Connected on a new pipe clears _reconnectNeeded.
-  - One-shot liveness-fail termination (C4): when TryReconnectAsync observes !IsProcessAlive,
+  - One-shot liveness-fail termination: when TryReconnectAsync observes !IsTrackedProcessAlive,
     it transitions atomically to Terminated and notifies ConnectionLostPermanently once
     without a racy second liveness re-check.
 *)
@@ -20,11 +21,11 @@ VARIABLES
     connState,             \* "Disconnected" | "InitialConnecting" | "Connected" | "Reconnecting" | "Terminated"
     pipeStatus,            \* "None" | "PrivateHandshake" | "PublishedActive"
     readerPending,         \* "None" | "Stale" | "Current"
-    reconnectNeeded,       \* BOOLEAN: _reconnectNeeded (cleared on Connected, never set by stale reader - C1)
+    reconnectNeeded,       \* BOOLEAN: _reconnectNeeded (cleared on Connected, never set by stale reader)
     initialConnectActive,  \* BOOLEAN: ConnectAndHelloAsync driver running
     reconnectLoopActive,   \* BOOLEAN: TryReconnectAsync driver running
     fatalRejected,         \* BOOLEAN: fatal handshake rejection occurred
-    permanentLossNotified, \* BOOLEAN: ConnectionLostPermanently fired (at most once, only in Terminated - C4)
+    permanentLossNotified, \* BOOLEAN: ConnectionLostPermanently fired (at most once, only in Terminated)
     runnerAlive            \* BOOLEAN: IsProcessAlive(RunnerPid)
 
 vars == <<connState, pipeStatus, readerPending, reconnectNeeded, initialConnectActive,
@@ -62,7 +63,7 @@ StartInitialConnect ==
     /\ UNCHANGED <<readerPending, reconnectNeeded, reconnectLoopActive,
                    fatalRejected, permanentLossNotified, runnerAlive>>
 
-(* Initial hello succeeds: publishes _pipe, clears _reconnectNeeded (C1), enters Connected (C3) *)
+(* Initial hello succeeds: publishes _pipe, clears _reconnectNeeded, enters Connected *)
 InitialHelloSucceeds ==
     /\ connState = "InitialConnecting"
     /\ pipeStatus = "PrivateHandshake"
@@ -112,13 +113,13 @@ InitialHelloFatalReject ==
     /\ fatalRejected' = TRUE
     /\ UNCHANGED <<reconnectLoopActive, permanentLossNotified, runnerAlive>>
 
-(* Reply timeout isolation (C5): post-write reply timeout fails only that RPC; pipe stays PublishedActive *)
+(* Reply timeout isolation: post-write reply timeout fails only that RPC; pipe stays PublishedActive *)
 ReplyTimeoutIsolated ==
     /\ connState = "Connected"
     /\ pipeStatus = "PublishedActive"
     /\ UNCHANGED vars
 
-(* Unexpected EOF, overlapped read cancellation, or aborted partial write (C7) while Connected *)
+(* Unexpected EOF, overlapped read cancellation, or aborted partial write while Connected *)
 ConnectedPipeDrops ==
     /\ connState = "Connected"
     /\ pipeStatus = "PublishedActive"
@@ -137,7 +138,7 @@ ReadLoopStartsReconnect ==
     /\ reconnectLoopActive' = TRUE
     /\ UNCHANGED <<pipeStatus, initialConnectActive, fatalRejected, permanentLossNotified, runnerAlive>>
 
-(* Stale reader (pipeId /= _activePipeId) NEVER sets _reconnectNeeded or starts reconnect (C1) *)
+(* Stale reader (pipeId /= _activePipeId) NEVER sets _reconnectNeeded or starts reconnect *)
 ReadLoopIgnored ==
     /\ readerPending /= "None"
     /\ (readerPending = "Stale" \/ connState /= "Connected")
@@ -155,7 +156,7 @@ ReconnectOpenPipe ==
     /\ UNCHANGED <<connState, readerPending, initialConnectActive, reconnectLoopActive,
                    fatalRejected, permanentLossNotified, runnerAlive>>
 
-(* Reconnect replay succeeds (no drop during replay): publishes _pipe, clears _reconnectNeeded (C1), commits Connected *)
+(* Reconnect replay succeeds (no drop during replay): publishes _pipe, clears _reconnectNeeded, commits Connected *)
 ReconnectSucceeds ==
     /\ connState = "Reconnecting"
     /\ pipeStatus = "PrivateHandshake"
@@ -189,7 +190,7 @@ ReconnectFatalReject ==
     /\ permanentLossNotified' = TRUE
     /\ UNCHANGED <<initialConnectActive, runnerAlive>>
 
-(* C4 one-shot liveness-fail termination: !IsProcessAlive transitions atomically to Terminated
+(* One-shot liveness-fail termination: !IsTrackedProcessAlive transitions atomically to Terminated
    and invokes ConnectionLostPermanently directly without a second liveness re-check *)
 ReconnectRunnerDeadOneShot ==
     /\ connState = "Reconnecting"
@@ -201,7 +202,8 @@ ReconnectRunnerDeadOneShot ==
     /\ permanentLossNotified' = TRUE
     /\ UNCHANGED <<pipeStatus, readerPending, initialConnectActive, fatalRejected, runnerAlive>>
 
-(* Runner exits externally *)
+(* Runner exits externally: if a reconnect handshake pipe is open, ReadLoopAsync sees
+   pipeId == _activePipeId in Reconnecting and sets _reconnectNeeded = TRUE *)
 RunnerExits ==
     /\ runnerAlive
     /\ runnerAlive' = FALSE
@@ -209,7 +211,9 @@ RunnerExits ==
     /\ readerPending' = IF pipeStatus = "PublishedActive" THEN "Current"
                         ELSE IF pipeStatus = "PrivateHandshake" THEN "Stale"
                         ELSE readerPending
-    /\ UNCHANGED <<connState, reconnectNeeded, initialConnectActive, reconnectLoopActive,
+    /\ reconnectNeeded' = IF connState = "Reconnecting" /\ pipeStatus = "PrivateHandshake"
+                          THEN TRUE ELSE reconnectNeeded
+    /\ UNCHANGED <<connState, initialConnectActive, reconnectLoopActive,
                    fatalRejected, permanentLossNotified>>
 
 (* Intentional Close, SendUiClosingAsync, QuitAppAsync, app.quitting, or Dispose *)

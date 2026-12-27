@@ -4,14 +4,15 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Component, Path, PathBuf};
 use std::ptr;
 
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, GetLastError,
-    HANDLE, INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
+    ERROR_SUCCESS, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE,
+    WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
 };
 use windows_sys::Win32::Globalization::{GetOEMCP, IsDBCSLeadByteEx, MultiByteToWideChar};
 use windows_sys::Win32::Security::Authorization::{
@@ -23,9 +24,11 @@ use windows_sys::Win32::Security::{
     TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED,
     GetFileAttributesW, GetFileInformationByHandle, GetFileVersionInfoSizeW, GetFileVersionInfoW,
-    INVALID_FILE_ATTRIBUTES, VS_FIXEDFILEINFO, VerQueryValueW,
+    GetFinalPathNameByHandleW, INVALID_FILE_ATTRIBUTES, ReOpenFile, VOLUME_NAME_DOS,
+    VS_FIXEDFILEINFO, VerQueryValueW,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -44,8 +47,9 @@ use windows_sys::Win32::System::SystemInformation::{
     GetLocalTime, GetSystemDirectoryW, GetWindowsDirectoryW,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, OpenProcess, OpenProcessToken,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, OpenProcess,
+    OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath,
@@ -366,28 +370,105 @@ pub enum RawProcessProbe {
     AccessDenied,
 }
 
+pub fn open_process_for_query(pid: u32) -> Result<OwnedHandle, WIN32_ERROR> {
+    if pid == 0 {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if let Some(h) = OwnedHandle::new(raw) {
+        return Ok(h);
+    }
+    let err = unsafe { GetLastError() };
+    if err != ERROR_ACCESS_DENIED {
+        return Err(err);
+    }
+    let raw_limited = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    OwnedHandle::new(raw_limited).ok_or_else(|| unsafe { GetLastError() })
+}
+
+pub fn open_process_for_terminate(pid: u32) -> Result<OwnedHandle, WIN32_ERROR> {
+    if pid == 0 {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    OwnedHandle::new(raw).ok_or_else(|| unsafe { GetLastError() })
+}
+
+pub fn is_process_handle_alive(proc_h: &OwnedHandle) -> bool {
+    let wait = unsafe { WaitForSingleObject(proc_h.raw(), 0) };
+    if wait == WAIT_OBJECT_0 {
+        return false;
+    }
+    if wait == WAIT_TIMEOUT {
+        return true;
+    }
+    let mut exit_code: u32 = 0;
+    let ok = unsafe { GetExitCodeProcess(proc_h.raw(), &mut exit_code) };
+    ok == 0 || exit_code == STILL_ACTIVE as u32
+}
+
+pub fn process_creation_time(proc_h: &OwnedHandle) -> Option<u64> {
+    let mut creation: FILETIME = unsafe { std::mem::zeroed() };
+    let mut exit: FILETIME = unsafe { std::mem::zeroed() };
+    let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
+    let mut user: FILETIME = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        GetProcessTimes(
+            proc_h.raw(),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    (ok != 0)
+        .then_some((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+}
+
+pub fn terminate_process_handle(proc_h: &OwnedHandle, exit_code: u32) -> Result<(), WIN32_ERROR> {
+    let ok = unsafe { TerminateProcess(proc_h.raw(), exit_code) };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(unsafe { GetLastError() })
+    }
+}
+
+pub fn wait_process_exit(proc_h: &OwnedHandle, timeout_ms: u32) {
+    unsafe {
+        WaitForSingleObject(proc_h.raw(), timeout_ms);
+    }
+}
+
+pub fn probe_process_handle(proc_h: &OwnedHandle) -> RawProcessProbe {
+    if !is_process_handle_alive(proc_h) {
+        return RawProcessProbe::Exited;
+    }
+    let image_path = query_full_process_image_name(proc_h.raw());
+    RawProcessProbe::Alive { image_path }
+}
+
 pub fn probe_process(pid: u32) -> RawProcessProbe {
     if pid == 0 {
         return RawProcessProbe::AccessDenied;
     }
-    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    let Some(proc_h) = OwnedHandle::new(raw) else {
-        let err = unsafe { GetLastError() };
-        return if err == ERROR_ACCESS_DENIED {
-            RawProcessProbe::AccessDenied
-        } else {
-            RawProcessProbe::Exited
-        };
-    };
-
-    let mut exit_code: u32 = 0;
-    let ok = unsafe { GetExitCodeProcess(proc_h.raw(), &mut exit_code) };
-    if ok != 0 && exit_code != STILL_ACTIVE as u32 {
-        return RawProcessProbe::Exited;
+    match open_process_for_query(pid) {
+        Ok(proc_h) => probe_process_handle(&proc_h),
+        Err(ERROR_ACCESS_DENIED) => RawProcessProbe::AccessDenied,
+        Err(_) => RawProcessProbe::Exited,
     }
-
-    let image_path = query_full_process_image_name(proc_h.raw());
-    RawProcessProbe::Alive { image_path }
 }
 
 fn query_full_process_image_name(proc_h: HANDLE) -> Option<String> {
@@ -410,6 +491,86 @@ fn query_full_process_image_name(proc_h: HANDLE) -> Option<String> {
         }
     }
     None
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotProcess {
+    pub pid: u32,
+    pub parent_pid: u32,
+    pub creation_time: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TreeSelection {
+    pub descendants: Vec<u32>,
+    pub unverified: Vec<u32>,
+}
+
+/// Collects verified descendants of `(root_pid, root_creation_time)` from a snapshot.
+/// A child only belongs to the tree when it was created strictly after its parent (`child > parent`).
+pub fn select_tree_descendants(
+    root_pid: u32,
+    root_creation_time: u64,
+    snapshot: &[SnapshotProcess],
+) -> TreeSelection {
+    const SYSTEM_PID: u32 = 4;
+    let mut verified: HashMap<u32, u64> = HashMap::new();
+    verified.insert(root_pid, root_creation_time);
+    let mut descendants = Vec::new();
+    let mut unverified = Vec::new();
+    let mut unverified_seen: HashSet<u32> = HashSet::new();
+
+    loop {
+        let mut added = false;
+        for proc in snapshot {
+            if proc.pid == 0
+                || proc.pid == SYSTEM_PID
+                || verified.contains_key(&proc.pid)
+                || unverified_seen.contains(&proc.pid)
+            {
+                continue;
+            }
+            let Some(&parent_ctime) = verified.get(&proc.parent_pid) else {
+                continue;
+            };
+            match proc.creation_time {
+                Some(child_ctime) if child_ctime > parent_ctime => {
+                    verified.insert(proc.pid, child_ctime);
+                    descendants.push(proc.pid);
+                    added = true;
+                }
+                Some(_) => {}
+                None => {
+                    unverified_seen.insert(proc.pid);
+                    unverified.push(proc.pid);
+                }
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+
+    TreeSelection {
+        descendants,
+        unverified,
+    }
+}
+
+pub fn snapshot_process_edges() -> Option<Vec<(u32, u32)>> {
+    let snap_raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    let snap = OwnedHandle::new(snap_raw)?;
+
+    let mut edges = Vec::with_capacity(256);
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+
+    let mut ok = unsafe { Process32FirstW(snap.raw(), &mut entry) };
+    while ok != 0 {
+        edges.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        ok = unsafe { Process32NextW(snap.raw(), &mut entry) };
+    }
+    Some(edges)
 }
 
 pub fn is_self_or_ancestor_in_parent_map(
@@ -458,22 +619,50 @@ pub fn is_self_or_ancestor_pid_of_any(candidate_pid: u32, descendants: &[u32]) -
         return true;
     }
 
-    let snap_raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    let Some(snap) = OwnedHandle::new(snap_raw) else {
+    let Some(edges) = snapshot_process_edges() else {
         return true;
     };
-
-    let mut parent_map: HashMap<u32, u32> = HashMap::new();
-    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-
-    let mut ok = unsafe { Process32FirstW(snap.raw(), &mut entry) };
-    while ok != 0 {
-        parent_map.insert(entry.th32ProcessID, entry.th32ParentProcessID);
-        ok = unsafe { Process32NextW(snap.raw(), &mut entry) };
+    let mut parent_map: HashMap<u32, u32> = HashMap::with_capacity(edges.len());
+    for (pid, ppid) in edges {
+        parent_map.insert(pid, ppid);
     }
 
-    is_self_or_ancestor_in_parent_map(candidate_pid, descendants, &parent_map)
+    let read_ctime = |pid: u32| -> Option<u64> {
+        let h = open_process_for_query(pid).ok()?;
+        is_process_handle_alive(&h)
+            .then(|| process_creation_time(&h))
+            .flatten()
+    };
+
+    for &start_pid in descendants {
+        let mut cur = start_pid;
+        let mut cur_ctime = read_ctime(cur);
+        let mut visited = HashSet::new();
+        loop {
+            if !visited.insert(cur) {
+                break;
+            }
+            let Some(&ppid) = parent_map.get(&cur) else {
+                break;
+            };
+            if ppid == 0 || ppid == cur {
+                break;
+            }
+            let ppid_ctime = read_ctime(ppid);
+            if let (Some(c), Some(p)) = (cur_ctime, ppid_ctime)
+                && c <= p
+            {
+                break;
+            }
+            if ppid == candidate_pid {
+                return true;
+            }
+            cur = ppid;
+            cur_ctime = ppid_ctime;
+        }
+    }
+
+    false
 }
 
 pub fn create_kill_on_close_job() -> Result<OwnedHandle, String> {
@@ -666,10 +855,11 @@ pub fn get_file_version_string(path: &Path) -> String {
     }
 }
 
+/// Says yes when Windows does not answer, because every check for an elevated process then still runs.
 pub fn is_current_process_elevated() -> bool {
     query_current_token_info()
         .map(|(_, elev)| elev)
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 fn known_folder_path(folder_id: &GUID) -> Option<PathBuf> {
@@ -991,4 +1181,63 @@ pub fn local_timestamp_hms() -> String {
         GetLocalTime(&mut st);
     }
     format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
+}
+
+/// Creates `path`, which must not exist yet. Windows grants this handle the access that it asks for,
+/// even when `sddl` grants nobody that access.
+pub fn create_new_file(
+    path: &Path,
+    access: u32,
+    share: u32,
+    sddl: &str,
+) -> std::io::Result<fs::File> {
+    let descriptor = SecurityDescriptor::from_sddl(sddl).map_err(std::io::Error::other)?;
+    let attributes = descriptor.as_security_attributes(false);
+    let wide = to_wide(path.as_os_str());
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            access,
+            share,
+            &attributes,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            ptr::null_mut(),
+        )
+    };
+    file_from_handle(handle)
+}
+
+/// Opens the file of `file` once more. No path is involved, so nothing can lead the open elsewhere.
+pub fn reopen_file(file: &fs::File, access: u32, share: u32) -> std::io::Result<fs::File> {
+    file_from_handle(unsafe { ReOpenFile(file.as_raw_handle(), access, share, 0) })
+}
+
+fn file_from_handle(handle: HANDLE) -> std::io::Result<fs::File> {
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(unsafe { fs::File::from_raw_handle(handle) })
+}
+
+/// The path of the open file, with every link on the way resolved, in the form `\\?\C:\...`.
+pub fn final_path_of(file: &fs::File) -> Option<String> {
+    let mut buffer = vec![0u16; 1024];
+    loop {
+        let written = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+            )
+        } as usize;
+        if written == 0 {
+            return None;
+        }
+        if written < buffer.len() {
+            return String::from_utf16(&buffer[..written]).ok();
+        }
+        buffer.resize(written, 0);
+    }
 }
